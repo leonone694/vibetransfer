@@ -1,0 +1,381 @@
+package com.freeftp.app.transfer
+
+import android.content.Context
+import android.net.Uri
+import android.os.SystemClock
+import android.util.AtomicFile
+import android.widget.Toast
+import com.freeftp.app.engine.RcloneProcess
+import com.freeftp.app.engine.SshHostKeys
+import com.freeftp.app.settings.AppSettingsStore
+import com.freeftp.app.storage.DownloadLocation
+import com.freeftp.app.storage.DownloadLocationStore
+import com.freeftp.app.storage.DownloadPublisher
+import com.freeftp.core.Protocol
+import com.freeftp.core.RemotePath
+import com.freeftp.core.ServerProfile
+import com.freeftp.core.store.ServerProfileRepository
+import java.io.File
+import java.io.FileNotFoundException
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+class TransferQueue(
+    private val context: Context,
+    private val profiles: ServerProfileRepository,
+    private val downloads: DownloadLocationStore,
+    private val settings: AppSettingsStore,
+    engine: RcloneProcess,
+    hostKeys: SshHostKeys,
+) {
+    private val work = File(context.filesDir, "transfer-work")
+    private val file = AtomicFile(File(context.filesDir, "transfers.json"))
+    private val runner = TransferRunner(context, engine, hostKeys, DownloadPublisher(context, downloads), work)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val actions = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val lock = Any()
+
+    private val restored = restore()
+    private val _tasks = MutableStateFlow(restored.first)
+    val transfers = _tasks.asStateFlow()
+    private val _isPaused = MutableStateFlow(restored.second)
+    val isPaused = _isPaused.asStateFlow()
+
+    private val running = mutableMapOf<String, RunningTask>()
+
+    private data class RunningTask(val remoteTarget: RemoteTarget?, val signal: TransferControl)
+
+    private data class RemoteTarget(val service: String, val host: String, val port: Int, val path: String)
+
+    fun download(profile: ServerProfile, files: List<Pair<String, String>>) {
+        val destination = when (val current = downloads.current) {
+            DownloadLocation.PublicDownloads -> "downloads"
+            DownloadLocation.AppStorage -> "app"
+            is DownloadLocation.UserFolder -> current.treeUri.toString()
+        }
+        modify {
+            val tasks = files.map { (remote, relativePath) ->
+                task(profile, remote, relativePath, TransferEngine.RCLONE_DOWNLOAD).copy(treeUri = destination)
+            }
+            save(_tasks.value + tasks)
+        }
+    }
+
+    fun upload(profile: ServerProfile, uri: Uri, remotePath: String) {
+        val engine = if (profile.protocol == Protocol.SFTP && profile.resumableSftpUploads) {
+            TransferEngine.SSHJ_UPLOAD
+        } else {
+            TransferEngine.RCLONE_UPLOAD
+        }
+        modify {
+            val grant = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+            context.contentResolver.takePersistableUriPermission(uri, grant)
+            save(_tasks.value + task(profile, remotePath, uri.toString(), engine))
+        }
+    }
+
+    private fun task(profile: ServerProfile, remote: String, local: String, engine: TransferEngine): TransferTask {
+        val row = TransferTask(
+            id = UUID.randomUUID().toString(),
+            profileId = profile.id,
+            profileRevision = profile.transferRevision,
+            siteName = profile.name,
+            remotePath = RemotePath.normalize(remote),
+            localPath = local,
+            engine = engine,
+        )
+        return if (_isPaused.value || !settings.current.startOnEnqueue) row.copy(state = heldState(row)) else row
+    }
+
+    fun pauseAll() = modify(start = false) {
+        val pending = _tasks.value.map { task ->
+            when (task.state) {
+                TransferState.RUNNING -> task.copy(state = TransferState.STOPPING)
+                TransferState.QUEUED -> task.copy(state = heldState(task))
+                else -> task
+            }
+        }
+        save(pending, paused = true)
+        pending.filter { it.state == TransferState.STOPPING }.forEach {
+            running[it.id]?.signal?.request(TransferControl.Action.PAUSE)
+        }
+    }
+
+    fun resumeAll() = modify {
+        if (_tasks.value.any { it.state == TransferState.STOPPING }) return@modify
+        save(_tasks.value.map {
+            if (it.state == TransferState.PAUSED || it.state == TransferState.STOPPED) requeue(it, pause = false) else it
+        }, paused = false)
+    }
+
+    fun pause(id: String) = modify(start = false) { interrupt(id, TransferControl.Action.PAUSE) }
+
+    fun cancel(id: String) = modify(start = false) { interrupt(id, TransferControl.Action.CANCEL) }
+
+    private fun interrupt(id: String, action: TransferControl.Action) {
+        val task = _tasks.value.firstOrNull { it.id == id } ?: return
+        val cancellation = action == TransferControl.Action.CANCEL
+        when (task.state) {
+            TransferState.RUNNING, TransferState.STOPPING -> {
+                put(task.copy(state = TransferState.STOPPING))
+                running[id]?.signal?.request(action)
+            }
+            TransferState.QUEUED, TransferState.PAUSED, TransferState.STOPPED -> {
+                val state = if (cancellation) TransferState.CANCELLED else heldState(task)
+                put(task.copy(state = state))
+                if (cancellation) discardLocal(task)
+            }
+            else -> Unit
+        }
+    }
+
+    fun retry(id: String, fromStart: Boolean = false) = modify {
+        val task = _tasks.value.firstOrNull { it.id == id } ?: return@modify
+        if (task.state !in setOf(TransferState.PAUSED, TransferState.STOPPED, TransferState.FAILED)) return@modify
+        if (task.committing || (task.restartRequired && !fromStart)) return@modify
+        val next = if (fromStart) {
+            task.copy(
+                engine = if (task.engine == TransferEngine.SSHJ_UPLOAD) TransferEngine.RCLONE_UPLOAD else task.engine,
+                checkpoint = 0,
+                transferred = 0,
+                sourceModified = null,
+                restartRequired = false,
+            )
+        } else {
+            task
+        }
+        val released = requeue(next, pause = false)
+        val tasks = _tasks.value.map { if (it.id == id) released else it }
+        save(tasks, paused = false)
+    }
+
+    fun clearHistory(failures: Boolean) = modify(start = false) {
+        removeIf { task ->
+            if (failures) task.state == TransferState.FAILED || task.state == TransferState.CANCELLED
+            else task.state == TransferState.COMPLETED
+        }
+    }
+
+    fun remove(id: String) = modify(start = false) { removeIf { it.id == id && it.state.isTerminal } }
+
+    private fun removeIf(predicate: (TransferTask) -> Boolean) {
+        val removed = _tasks.value.filter(predicate)
+        save(_tasks.value.filterNot(predicate))
+        removed.forEach(::discardLocal)
+    }
+
+    private fun discardLocal(task: TransferTask) {
+        File(work, task.id).delete()
+        val others = _tasks.value.any { it.id != task.id && it.localPath == task.localPath && !it.state.isTerminal }
+        if (task.engine != TransferEngine.RCLONE_DOWNLOAD && !others) {
+            runCatching {
+                context.contentResolver.releasePersistableUriPermission(
+                    Uri.parse(task.localPath), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+        }
+    }
+
+    private fun requeue(task: TransferTask, pause: Boolean = _isPaused.value): TransferTask {
+        val next = task.copy(
+            state = TransferState.QUEUED, error = null, speed = 0,
+            transferred = if (task.resumable) task.checkpoint else 0,
+        )
+        return if (pause) next.copy(state = heldState(next)) else next
+    }
+
+    private fun heldState(task: TransferTask): TransferState = if (task.resumable) {
+        TransferState.PAUSED
+    } else {
+        TransferState.STOPPED
+    }
+
+    private fun modify(start: Boolean = true, change: () -> Unit) {
+        actions.launch {
+            try {
+                val ready = synchronized(lock) {
+                    change()
+                    start && !_isPaused.value && _tasks.value.any { it.state == TransferState.QUEUED }
+                }
+                if (ready) withContext(Dispatchers.Main) { TransferService.start(context) }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, e.message ?: "无法更新传输队列", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    internal fun startWorkers() = synchronized(lock) { scheduleLocked() }
+
+    private fun scheduleLocked() {
+        val preferences = settings.current
+        var slots = preferences.parallelTasks - running.size
+        if (_isPaused.value || slots <= 0) return
+        val candidates = _tasks.value.filter { it.state == TransferState.QUEUED }
+        if (candidates.isEmpty()) return
+        val sites = profiles.load().associateBy { it.id }
+        val occupied = running.values.mapNotNull { it.remoteTarget }.toMutableSet()
+        for (next in candidates) {
+            val site = sites[next.profileId]
+            val target = site?.let {
+                val service = if (it.protocol.isFtpFamily) "ftp" else it.protocol.name
+                when (it.protocol) {
+                    Protocol.SMB -> RemoteTarget(service, it.host.lowercase(), it.port,
+                        ("/${it.smbShare}" + next.remotePath).lowercase())
+                    Protocol.WEBDAV -> {
+                        val url = com.freeftp.core.parseWebDavUrl(it.host)
+                        if (url == null) null else RemoteTarget(
+                            url.scheme.lowercase(), url.host.lowercase(), if (url.port > 0) url.port else it.port,
+                            url.path.trimEnd('/') + next.remotePath,
+                        )
+                    }
+                    else -> RemoteTarget(service, it.host.lowercase(), it.port, next.remotePath)
+                }
+            }
+            if (target != null && target in occupied) continue
+            val signal = TransferControl()
+            put(next.copy(state = TransferState.RUNNING))
+            running[next.id] = RunningTask(target, signal)
+            if (target != null) occupied.add(target)
+            val limit = if (next.engine == TransferEngine.RCLONE_DOWNLOAD) {
+                preferences.downloadKiBPerSecond
+            } else {
+                preferences.uploadKiBPerSecond
+            }
+            scope.launch { run(next, site, signal, limit) }
+            if (--slots == 0) break
+        }
+    }
+
+    private fun run(task: TransferTask, profile: ServerProfile?, signal: TransferControl, limit: Int) {
+        val id = task.id
+        val updates = object : TransferRunner.Updates {
+            private var lastTime = SystemClock.elapsedRealtime()
+            private var lastBytes = task.transferred
+
+            override fun persist(transform: (TransferTask) -> TransferTask) = synchronized(lock) {
+                put(transform(current(id)))
+            }
+
+            override fun progress(bytes: Long, total: Long) {
+                val now = SystemClock.elapsedRealtime()
+                val elapsed = now - lastTime
+                if (elapsed < 350) return
+                val speed = ((bytes - lastBytes).coerceAtLeast(0) * 1_000) / elapsed
+                synchronized(lock) { put(current(id).copy(transferred = bytes, total = total, speed = speed), durable = false) }
+                lastTime = now
+                lastBytes = bytes
+            }
+
+            override fun commit() = synchronized(lock) {
+                signal.check()
+                put(current(id).copy(state = TransferState.SAVING, committing = true, speed = 0))
+            }
+        }
+        try {
+            checkNotNull(profile) { "站点已删除，请重新创建任务" }
+            check(task.profileRevision == profile.transferRevision) { "站点连接配置已变化，请重新创建任务" }
+            val output = runner.run(task, profile, signal, limit, updates)
+            synchronized(lock) {
+                val row = current(id)
+                put(row.copy(
+                    state = TransferState.COMPLETED, checkpoint = row.total, transferred = row.total,
+                    outputUri = output, committing = false, abandonedRemotePart = false, speed = 0,
+                ))
+                discardLocal(row)
+            }
+        } catch (e: Exception) {
+            synchronized(lock) {
+                val row = current(id)
+                val intent = signal.action
+                val state = when (intent) {
+                    TransferControl.Action.PAUSE -> heldState(row)
+                    TransferControl.Action.CANCEL -> TransferState.CANCELLED
+                    null -> TransferState.FAILED
+                }
+                val error = when {
+                    row.committing -> "无法确认提交结果，请在目标目录检查文件。"
+                    intent == null -> e.message?.take(1000) ?: "传输失败"
+                    else -> null
+                }
+                val updated = row.copy(
+                    state = state, error = error, speed = 0,
+                    restartRequired = e is RestartRequired || row.restartRequired,
+                    transferred = if (row.resumable) row.checkpoint else row.transferred,
+                )
+                if (state == TransferState.FAILED && settings.current.holdQueueOnFailure) {
+                    save(_tasks.value.map {
+                        when {
+                            it.id == id -> updated
+                            it.state == TransferState.QUEUED -> it.copy(state = heldState(it))
+                            else -> it
+                        }
+                    }, paused = true)
+                } else {
+                    put(updated)
+                }
+                if (state == TransferState.CANCELLED) discardLocal(row)
+            }
+        } finally {
+            synchronized(lock) {
+                running.remove(id)
+                scheduleLocked()
+            }
+        }
+    }
+
+    private fun current(id: String) = _tasks.value.first { it.id == id }
+
+    private fun put(task: TransferTask, durable: Boolean = true) {
+        val tasks = _tasks.value.map { if (it.id == task.id) task else it }
+        if (durable) save(tasks) else _tasks.value = tasks
+    }
+
+    private fun save(tasks: List<TransferTask>, paused: Boolean = _isPaused.value) {
+        val contents = JSONObject().put("paused", paused).put("tasks", JSONArray(tasks.map { it.toJson() }))
+        val output = file.startWrite()
+        try {
+            output.write(contents.toString().toByteArray())
+            file.finishWrite(output)
+        } catch (e: Exception) {
+            file.failWrite(output)
+            throw e
+        }
+        _tasks.value = tasks
+        _isPaused.value = paused
+    }
+
+    private fun restore(): Pair<List<TransferTask>, Boolean> {
+        val contents = try {
+            JSONObject(String(file.readFully()))
+        } catch (_: FileNotFoundException) {
+            return emptyList<TransferTask>() to false
+        } catch (e: Exception) {
+            android.util.Log.e("Vibetransfer", "Could not read the transfer queue", e)
+            return emptyList<TransferTask>() to false
+        }
+        val entries = contents.getJSONArray("tasks")
+        val tasks = List(entries.length()) { index ->
+            val task = TransferTask.fromJson(entries.getJSONObject(index))
+            when (task.state) {
+                TransferState.SAVING -> task.copy(
+                    state = TransferState.FAILED,
+                    error = "保存过程被中断，请在目标目录核对文件。",
+                )
+                TransferState.QUEUED, TransferState.RUNNING, TransferState.STOPPING ->
+                    task.copy(state = heldState(task), error = "应用退出，等待手动继续")
+                else -> task
+            }
+        }
+        return tasks to contents.optBoolean("paused")
+    }
+}

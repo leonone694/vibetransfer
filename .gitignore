@@ -1,0 +1,20 @@
+# Build output
+build/
+.gradle/
+local.properties
+
+# Local tooling config
+.claude/settings.local.json
+.kotlin/
+
+# Release signing material - never commit
+*.jks
+*.keystore
+keystore.properties
+
+# Distributable APKs
+dist/
+
+# Upstream reference checkout and locally built Android engines
+/free-ftp/
+/app/src/main/jniLibs/*/librclone.so
