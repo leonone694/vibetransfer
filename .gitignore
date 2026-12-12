@@ -17,4 +17,6 @@ dist/
 
 # Upstream reference checkout and locally built Android engines
 /free-ftp/
+/FileExplorer-main/
+/RxSsh
 /app/src/main/jniLibs/*/librclone.so
