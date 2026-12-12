@@ -41,7 +41,11 @@ class ServerListViewModel(private val container: AppContainer) : ViewModel() {
 
     fun delete(id: String) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { container.profiles.delete(id) }
+            withContext(Dispatchers.IO) {
+                val profile = container.profiles.find(id)
+                container.profiles.delete(id)
+                profile?.let { container.rclone.removeCloud(it) }
+            }
             refresh()
         }
     }

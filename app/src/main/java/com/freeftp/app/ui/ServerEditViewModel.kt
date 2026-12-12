@@ -65,6 +65,9 @@ class ServerEditViewModel(
     profileId: String?,
 ) : ViewModel() {
 
+    val wizard = CloudWizard(container.rclone)
+    override fun onCleared() = wizard.close()
+
     private val _form = MutableStateFlow(load(profileId))
     val form: StateFlow<ServerForm> = _form.asStateFlow()
 
@@ -117,6 +120,11 @@ class ServerEditViewModel(
     /** Switching protocol moves the port to the new default, unless it was customised. */
     fun setProtocol(protocol: Protocol) = update { current ->
         if (protocol == current.protocol) return@update current
+        if (protocol == Protocol.CLOUD || current.protocol == Protocol.CLOUD) {
+            wizard.reset()
+            return@update current.copy(protocol = protocol, host = "", username = "", password = "",
+                authMode = AuthMode.PASSWORD, port = protocol.defaultPort.toString(), trustAllCertificates = false)
+        }
         val portWasDefault = current.port == current.protocol.defaultPort.toString()
         current.copy(
             protocol = protocol,
@@ -154,6 +162,10 @@ class ServerEditViewModel(
             UUID.randomUUID().toString()
         }
         container.profiles.save(profile.copy(transferRevision = revision))
+        if (profile.protocol == Protocol.CLOUD) wizard.saved()
+        if (previous?.protocol == Protocol.CLOUD && previous.credentials != profile.credentials) {
+            container.rclone.removeCloud(previous)
+        }
         return true
     }
 

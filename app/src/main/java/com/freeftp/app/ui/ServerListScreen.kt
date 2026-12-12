@@ -175,12 +175,13 @@ val Protocol.label: String
         Protocol.SFTP -> "SFTP"
         Protocol.WEBDAV -> "WebDAV"
         Protocol.SMB -> "SMB"
+        Protocol.CLOUD -> "云存储"
     }
 
 
 private val ServerProfile.displayAddress: String
     get() = when (protocol) {
-        Protocol.WEBDAV -> host
+        Protocol.WEBDAV, Protocol.CLOUD -> host
         Protocol.SMB -> "$host:$port/$smbShare"
         else -> "$host:$port"
     }

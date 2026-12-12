@@ -27,7 +27,7 @@ class RcloneRemote(
 
     val root: String get() = when (profile.protocol) {
         Protocol.SMB -> if (profile.browsesSmbShares) "site:" else "site:${profile.smbShare}/"
-        Protocol.WEBDAV -> "site:"
+        Protocol.WEBDAV, Protocol.CLOUD -> "site:"
         else -> "site:/"
     }
 

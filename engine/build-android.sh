@@ -29,20 +29,31 @@ install -m 644 "$source_dir/go.mod" "$source_dir/go.sum" .
 printf 'github.com/rclone/rclone %s %s\n' "$version" "$source_sum" >>go.sum
 printf 'github.com/rclone/rclone %s/go.mod h1:GbtP+qvCYwfEvv+qAfLGqbsy3+rZpeFN6QHScEByfHc=\n' "$version" >>go.sum
 cp "$root/engine/main.go" .
+edition=${RCLONE_EDITION:-base}
+case "$edition" in
+    base) libs="$root/app/src/main/jniLibs" ;;
+    standard|full)
+        libs="$root/app/build/engines/$edition"
+        cp "$root/engine/$edition.go" backends.go ;;
+    *) echo "Unknown edition $edition" >&2; exit 1 ;;
+esac
 
 abis=("$@")
 if (( ${#abis[@]} == 0 )); then abis=(arm64-v8a); fi
 for abi in "${abis[@]}"; do
     case "$abi" in
+        host-test)
+            "$go" build -mod=mod -tags "noselfupdate,$edition" -o "$root/app/build/test-engine-$edition" .
+            continue ;;
         arm64-v8a) arch=arm64; target=aarch64 ;;
         x86_64) arch=amd64; target=x86_64 ;;
         *) echo "Unsupported ABI $abi" >&2; exit 1 ;;
     esac
-    out="$root/app/src/main/jniLibs/$abi"
+    out="$libs/$abi"
     mkdir -p "$out"
     GOOS=android GOARCH="$arch" CGO_ENABLED=1 \
         CC="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/$target-linux-android26-clang" \
-        "$go" build -mod=mod -buildmode=pie -trimpath -tags android,noselfupdate \
+        "$go" build -mod=mod -buildmode=pie -trimpath -tags "android,noselfupdate,$edition" \
         -ldflags "-s -w -X github.com/rclone/rclone/fs.Version=$version -extldflags=-Wl,-z,max-page-size=16384" \
         -o "$scratch/librclone.so" .
     install -m 755 "$scratch/librclone.so" "$out/librclone.so"

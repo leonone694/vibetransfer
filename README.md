@@ -35,6 +35,10 @@ export RCLONE_ANDROID_NDK=/path/to/android-ndk-r29
 ./gradlew :app:assembleDebug :core:testDebugUnitTest
 ```
 
+Go 模块下载慢时，可在构建引擎的命令前加 `GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct`，仅对该次构建生效，保留 Go 模块校验。
+
+构建网盘引擎对比包时，先执行 `export RCLONE_EDITION=standard` 或 `export RCLONE_EDITION=full`，再运行 `bash engine/build-android.sh arm64-v8a x86_64` 和 `./gradlew :app:assembleRelease`。两步沿用同一环境变量。标准版增加 Drive、OneDrive、Dropbox、MEGA 和 S3，完整版引入上游 backend/all。两者共用应用界面和包名，通过「添加站点 → 云存储」选择服务并按向导配置。Google Drive 必须填写自己的桌面应用 OAuth Client ID 和 Client Secret，缺少任一项将拒绝授权和连接。执行 `unset RCLONE_EDITION` 恢复原版构建。
+
 Debug APK 位于 `app/build/outputs/apk/debug/`。`assembleRelease` 生成 release APK，发行时用同一把应用签名密钥签名。适配层在 `app/src/main/java/com/freeftp/app/engine/`，任务调度及断点处理在同级的 `transfer/`。
 
 内置 rclone v1.76.1 和 SSHJ 0.40.0。rclone 构建注册了 SFTP、FTP/FTPS、WebDAV、SMB 和本地后端。后续可以独立升级引擎，或添加后端和站点配置。实现差异和后续验收见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。

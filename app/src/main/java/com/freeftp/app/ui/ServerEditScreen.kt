@@ -121,6 +121,9 @@ fun ServerEditScreen(
             }
 
             Field("站点名称", form.name, viewModel::setName, "name", error = form.errorFor("name"))
+            if (form.protocol == Protocol.CLOUD) {
+                CloudSettings(viewModel, form)
+            } else {
             if (form.protocol == Protocol.WEBDAV) {
                 Field("WebDAV 地址", form.host, viewModel::setHost, "host",
                     keyboardType = KeyboardType.Uri, error = form.errorFor("host"),
@@ -188,6 +191,8 @@ fun ServerEditScreen(
                     singleLine = false,
                 )
                 Field("私钥口令", form.passphrase, viewModel::setPassphrase, "passphrase", secret = true)
+            }
+
             }
 
             Text("站点选项", style = MaterialTheme.typography.labelLarge)
@@ -279,7 +284,7 @@ private fun SftpConnectionSettings(form: ServerForm, update: ((ServerForm) -> Se
 }
 
 @Composable
-private fun Field(
+internal fun Field(
     label: String,
     value: String,
     onChange: (String) -> Unit,

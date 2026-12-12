@@ -23,8 +23,11 @@ class RcloneProcess(context: Context, private val hostKeys: SshHostKeys) {
     val version: String by lazy { start(emptyMap(), listOf("version")).use { it.output() }.lineSequence().first() }
 
     fun remoteEnvironment(profile: ServerProfile): Map<String, String> =
-        buildSiteConfig(profile, ::obscure) { hostKeys.publicKey(profile) }
-            .mapKeys { "RCLONE_CONFIG_SITE_${it.key}" } + buildMap {
+        (if (profile.protocol == Protocol.CLOUD) {
+            val key = (profile.credentials as com.freeftp.core.Credentials.Password).password
+            cloudEnvironment(key).also { check(cloudFile(key).isFile) { "云存储配置缺失，请重新授权" } }
+        } else buildSiteConfig(profile, ::obscure) { hostKeys.publicKey(profile) }
+            .mapKeys { "RCLONE_CONFIG_SITE_${it.key}" }) + buildMap {
                 put("RCLONE_CONTIMEOUT", "${profile.connectTimeoutMillis}ms")
                 put("RCLONE_TIMEOUT", "${profile.dataTimeoutMillis}ms")
                 put("RCLONE_LOW_LEVEL_RETRIES", profile.lowLevelRetries.toString())
@@ -32,6 +35,20 @@ class RcloneProcess(context: Context, private val hostKeys: SshHostKeys) {
                     put("RCLONE_NO_CHECK_CERTIFICATE", "true")
                 }
             }
+
+    internal fun cloudFile(key: String): File {
+        val id = UUID.nameUUIDFromBytes(key.toByteArray())
+        return File(directory, "$id.conf")
+    }
+
+    internal fun removeCloud(profile: ServerProfile) {
+        if (profile.protocol == Protocol.CLOUD) {
+            val key = (profile.credentials as? com.freeftp.core.Credentials.Password)?.password ?: return
+            cloudFile(key).delete()
+        }
+    }
+
+    internal fun cloudEnvironment(key: String) = mapOf("VIBE_CONFIG_KEY" to key)
 
     fun control(environment: Map<String, String>, serveFiles: Boolean = false): RcloneControl {
         val username = UUID.randomUUID().toString()
@@ -54,7 +71,7 @@ class RcloneProcess(context: Context, private val hostKeys: SshHostKeys) {
     fun start(environment: Map<String, String>, arguments: List<String>, watch: Boolean = true): RcloneChild {
         check(File(executable).canExecute()) { "这个 APK 缺少适合此设备的 rclone 引擎" }
         val builder = ProcessBuilder(
-            listOf(executable, "--config", "/dev/null", "--cache-dir", directory.absolutePath,
+            listOf(executable, "--config", environment["VIBE_CONFIG_KEY"]?.let { cloudFile(it).absolutePath } ?: "/dev/null", "--cache-dir", directory.absolutePath,
                 "--retries", "1") + arguments,
         ).directory(directory)
         builder.environment().apply {
@@ -65,7 +82,7 @@ class RcloneProcess(context: Context, private val hostKeys: SshHostKeys) {
         return RcloneChild(builder.start())
     }
 
-    private fun obscure(password: String): String {
+    internal fun obscure(password: String): String {
         if (password.isEmpty()) return ""
         require(password.none { it == '\n' || it == '\r' }) { "rclone 密码不能包含换行" }
         return start(emptyMap(), listOf("obscure", "-"), watch = false).use { child ->
@@ -76,12 +93,17 @@ class RcloneProcess(context: Context, private val hostKeys: SshHostKeys) {
 }
 
 class RcloneChild(val process: Process) : Closeable {
+    internal val authUrls = LinkedBlockingQueue<String>(1)
     private val port = LinkedBlockingQueue<Int>(1)
     private val diagnostics = ArrayDeque<String>(8)
     private val stderr = thread(name = "rclone-stderr", isDaemon = true) {
         try {
             process.errorStream.bufferedReader().useLines { lines ->
                 lines.forEach { line ->
+                    if (line.startsWith("VIBE_AUTH ")) {
+                        authUrls.offer(line.removePrefix("VIBE_AUTH "))
+                        return@forEach
+                    }
                     CONTROL_PORT.find(line)?.groupValues?.get(1)?.toIntOrNull()?.let { port.offer(it) }
                     synchronized(diagnostics) {
                         if (diagnostics.size == 8) diagnostics.removeFirst()

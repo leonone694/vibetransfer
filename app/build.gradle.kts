@@ -12,7 +12,15 @@ val keystoreProperties = Properties().apply {
     if (file.exists()) file.inputStream().use(::load)
 }
 
+val edition = providers.environmentVariable("RCLONE_EDITION").getOrElse("base")
+val engineDir = when (edition) {
+    "base" -> file("src/main/jniLibs")
+    "standard", "full" -> layout.buildDirectory.dir("engines/$edition").get().asFile
+    else -> error("Unknown RCLONE_EDITION: $edition")
+}
+
 android {
+    sourceSets.getByName("main").jniLibs.setSrcDirs(listOf(engineDir))
     namespace = "com.freeftp.app"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
@@ -25,11 +33,11 @@ android {
         // tag "v1.9.1"). Kept as literals here rather than behind a constant: F-Droid's
         // update checker reads these values straight out of defaultConfig, and cannot
         // resolve a reference.
-        versionCode = 8
-        versionName = "0.5.2"
+        versionCode = 9
+        versionName = "0.6.0"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64").filter { abi ->
-                file("src/main/jniLibs/$abi/librclone.so").isFile
+                engineDir.resolve("$abi/librclone.so").isFile
             }
         }
     }
@@ -125,7 +133,7 @@ dependencies {
 }
 
 val verifyRclone = tasks.register("verifyRclone") {
-    val engines = fileTree("src/main/jniLibs") { include("*/librclone.so") }
+    val engines = fileTree(engineDir) { include("*/librclone.so") }
     inputs.files(engines)
     doLast {
         check(!engines.isEmpty) { "Build the Android rclone engine with engine/build-android.sh before assembling the APK." }

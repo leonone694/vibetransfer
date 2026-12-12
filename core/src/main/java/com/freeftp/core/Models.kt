@@ -17,6 +17,7 @@ enum class Protocol(val defaultPort: Int, val encrypted: Boolean) {
     SFTP(22, true),
     WEBDAV(443, false),
     SMB(445, false),
+    CLOUD(443, true),
     ;
 
     val isFtpFamily: Boolean get() = this == FTP || this == FTPS_EXPLICIT || this == FTPS_IMPLICIT
@@ -119,6 +120,9 @@ data class ServerProfile(
     /** Field-level validation errors, empty when the profile is usable. */
     fun validate(): List<ValidationError> = buildList {
         if (name.isBlank()) add(ValidationError("name", "Name must not be empty"))
+        if (protocol == Protocol.CLOUD && (credentials !is Credentials.Password || credentials.password.isBlank())) {
+            add(ValidationError("cloud", "请先完成云存储配置"))
+        }
         if (protocol == Protocol.WEBDAV) {
             if (parseWebDavUrl(host) == null) add(ValidationError("host", "请输入完整的 HTTP 或 HTTPS WebDAV 地址"))
         } else if (host.isBlank()) {
