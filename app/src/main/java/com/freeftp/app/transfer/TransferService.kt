@@ -53,7 +53,7 @@ class TransferService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        queue.pauseAll()
+        queue.onServiceTimeout()
         stopSelf(startId)
     }
 

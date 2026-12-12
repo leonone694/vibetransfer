@@ -95,16 +95,20 @@ class TransferQueue(
         return if (_isPaused.value || !settings.current.startOnEnqueue) row.copy(state = heldState(row)) else row
     }
 
-    fun pauseAll() = modify(start = false) {
+    fun pauseAll() = holdQueue(forceStop = false)
+
+    internal fun onServiceTimeout() = holdQueue(forceStop = true)
+
+    private fun holdQueue(forceStop: Boolean) = modify(start = false) {
         val pending = _tasks.value.map { task ->
             when (task.state) {
-                TransferState.RUNNING -> task.copy(state = TransferState.STOPPING)
+                TransferState.RUNNING -> if (forceStop || task.resumable) task.copy(state = TransferState.STOPPING) else task
                 TransferState.QUEUED -> task.copy(state = heldState(task))
                 else -> task
             }
         }
         save(pending, paused = true)
-        pending.filter { it.state == TransferState.STOPPING }.forEach {
+        pending.filter { it.state == TransferState.STOPPING && (forceStop || it.resumable) }.forEach {
             running[it.id]?.signal?.request(TransferControl.Action.PAUSE)
         }
     }
@@ -112,11 +116,18 @@ class TransferQueue(
     fun resumeAll() = modify {
         if (_tasks.value.any { it.state == TransferState.STOPPING }) return@modify
         save(_tasks.value.map {
-            if (it.state == TransferState.PAUSED || it.state == TransferState.STOPPED) requeue(it, pause = false) else it
+            if (it.state == TransferState.PAUSED) requeue(it, pause = false) else it
         }, paused = false)
     }
 
-    fun pause(id: String) = modify(start = false) { interrupt(id, TransferControl.Action.PAUSE) }
+    fun pause(id: String) = modify(start = false) {
+        val task = current(id)
+        if (task.resumable || task.state == TransferState.QUEUED) interrupt(id, TransferControl.Action.PAUSE)
+    }
+
+    fun stopUpload(id: String) = modify(start = false) {
+        interrupt(id, TransferControl.Action.PAUSE)
+    }
 
     fun cancel(id: String) = modify(start = false) { interrupt(id, TransferControl.Action.CANCEL) }
 
@@ -192,7 +203,7 @@ class TransferQueue(
         return if (pause) next.copy(state = heldState(next)) else next
     }
 
-    private fun heldState(task: TransferTask): TransferState = if (task.resumable) {
+    private fun heldState(task: TransferTask): TransferState = if (task.resumable || task.state == TransferState.QUEUED) {
         TransferState.PAUSED
     } else {
         TransferState.STOPPED

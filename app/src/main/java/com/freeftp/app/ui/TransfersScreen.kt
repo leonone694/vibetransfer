@@ -56,7 +56,7 @@ fun TransfersScreen(
     var menu by remember { mutableStateOf(false) }
     var clearFailures by remember { mutableStateOf(false) }
     val stopping = transfers.any { it.state == TransferState.STOPPING }
-    val canResume = transfers.any { it.state in setOf(TransferState.PAUSED, TransferState.STOPPED) }
+    val canResume = transfers.any { it.state == TransferState.PAUSED }
     val canPause = transfers.any { it.state == TransferState.RUNNING || it.state == TransferState.QUEUED }
 
     Scaffold(topBar = {
@@ -66,12 +66,12 @@ fun TransfersScreen(
                 NavigationMenuButton(onOpenNavigation)
             },
             actions = {
-                if (canPause || canResume || stopping) {
+                if (paused || canPause || canResume || stopping) {
                     TextButton(
                         onClick = { if (canPause && !paused) manager.pauseAll() else manager.resumeAll() },
                         enabled = !stopping,
                         modifier = Modifier.testTag("queue-pause"),
-                    ) { Text(if (canPause && !paused) "全部暂停" else "全部继续") }
+                    ) { Text(if (canPause && !paused) "暂停队列" else "继续队列") }
                 }
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "清理记录") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -105,6 +105,9 @@ fun TransfersScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (paused && transfers.any { it.state == TransferState.RUNNING && !it.resumable }) {
+                    item { Text("队列已暂停。不支持续传的上传将继续至完成。") }
+                }
                 items(transfers.asReversed(), key = { it.id }) { task ->
                     TransferRow(task, manager, onOpenFile)
                 }
@@ -127,6 +130,8 @@ fun TransfersScreen(
 private fun TransferRow(task: TransferTask, queue: TransferQueue, onOpenFile: (TransferTask) -> Unit) {
     val download = task.direction == TransferDirection.DOWNLOAD
     val error = task.error
+    var confirmCancel by remember(task.state) { mutableStateOf<Boolean?>(null) }
+    val waiting = !task.resumable && task.state == TransferState.PAUSED
     var remove by remember { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth().testTag("transfer-${task.displayName}")) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -144,7 +149,7 @@ private fun TransferRow(task: TransferTask, queue: TransferQueue, onOpenFile: (T
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                Text(stateName(task.state), style = MaterialTheme.typography.labelMedium)
+                Text(if (waiting) "等待开始" else stateName(task.state), style = MaterialTheme.typography.labelMedium)
             }
             if (task.state.isActive || task.state == TransferState.PAUSED) {
                 val progress = if (task.total > 0) (task.transferred.toDouble() / task.total).toFloat().coerceIn(0f, 1f) else null
@@ -164,11 +169,17 @@ private fun TransferRow(task: TransferTask, queue: TransferQueue, onOpenFile: (T
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 when (task.state) {
                     TransferState.QUEUED, TransferState.RUNNING -> {
-                        TextButton(onClick = { queue.pause(task.id) }) { Text(if (task.resumable) "暂停" else "停止") }
-                        TextButton(onClick = { queue.cancel(task.id) }) { Text("取消") }
+                        if (task.resumable || task.state == TransferState.QUEUED) {
+                            TextButton(onClick = { queue.pause(task.id) }) { Text("暂停") }
+                        } else {
+                            TextButton(onClick = { confirmCancel = false }) { Text("停止") }
+                        }
+                        TextButton(onClick = {
+                            if (task.resumable) queue.cancel(task.id) else confirmCancel = true
+                        }) { Text("取消") }
                     }
                     TransferState.PAUSED, TransferState.STOPPED -> {
-                        TextButton(onClick = { queue.retry(task.id) }) { Text(if (task.resumable) "继续" else "从头重试") }
+                        TextButton(onClick = { queue.retry(task.id) }) { Text(if (waiting) "开始" else if (task.resumable) "继续" else "从头重试") }
                         TextButton(onClick = { queue.cancel(task.id) }) { Text("取消") }
                     }
                     TransferState.FAILED -> {
@@ -189,6 +200,22 @@ private fun TransferRow(task: TransferTask, queue: TransferQueue, onOpenFile: (T
                 }
             }
         }
+    }
+    confirmCancel?.let { cancel ->
+        val action = if (cancel) "取消上传" else "停止上传"
+        AlertDialog(
+            onDismissRequest = { confirmCancel = null },
+            title = { Text("$action？") },
+            text = { Text(if (task.state == TransferState.QUEUED) "取消排队中的「${task.displayName}」？"
+                else "「${task.displayName}」不支持续传。已上传的进度会丢失，下次需要从头上传。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmCancel = null
+                    if (cancel) queue.cancel(task.id) else queue.stopUpload(task.id)
+                }) { Text(action) }
+            },
+            dismissButton = { TextButton(onClick = { confirmCancel = null }) { Text("返回") } },
+        )
     }
     if (remove) AlertDialog(
         onDismissRequest = { remove = false },
