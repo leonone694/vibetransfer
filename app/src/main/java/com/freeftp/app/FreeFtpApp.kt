@@ -28,6 +28,7 @@ class AppContainer(context: Context) {
     }
 
     val settings = AppSettingsStore(context)
+    val groups = com.freeftp.app.ui.ServerGroups(context)
 
     val hostKeys by lazy { SshHostKeys(context) }
     val rclone by lazy { RcloneProcess(context, hostKeys) { settings.current.networkProxy } }

@@ -24,6 +24,7 @@ data class ServerListState(
 )
 
 class ServerListViewModel(private val container: AppContainer) : ViewModel() {
+    val groups get() = container.groups
 
     private val _state = MutableStateFlow(ServerListState())
     val state: StateFlow<ServerListState> = _state.asStateFlow()
@@ -97,7 +98,10 @@ class ServerListViewModel(private val container: AppContainer) : ViewModel() {
             pending = null
             _state.value = _state.value.copy(connecting = false)
             outcome
-                .onSuccess { onConnected() }
+                .onSuccess {
+                    groups.visited(profile.id)
+                    onConnected()
+                }
                 .onFailure { failure ->
                     when (failure) {
                         is CancellationException -> throw failure

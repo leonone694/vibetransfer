@@ -14,8 +14,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
@@ -61,6 +62,18 @@ fun ServerListScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<ServerProfile?>(null) }
+    val groups = viewModel.groups.sections(state.profiles)
+    val profiles = state.profiles.associateBy { it.id }
+    var editing by remember { mutableStateOf<String?>(null) }
+    var moving by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf(false) }
+    if (editing != null || moving != null) {
+        GroupDialog(groups, editing.orEmpty(), moving, deleting, {
+            editing = null
+            moving = null
+            deleting = false
+        }, viewModel.groups::save)
+    }
 
     Scaffold(
         topBar = {
@@ -68,6 +81,7 @@ fun ServerListScreen(
                 title = { Text("Vibetransfer", fontWeight = FontWeight.SemiBold) },
                 navigationIcon = { NavigationMenuButton(onOpenNavigation) },
                 actions = {
+                    IconButton(onClick = { editing = "" }) { Icon(Icons.Default.CreateNewFolder, "新建分组") }
                     IconButton(onClick = onOpenTransfers) { Icon(Icons.Default.SwapVert, "传输队列") }
                     IconButton(onClick = onOpenSettings, modifier = Modifier.testTag("settings")) {
                         Icon(Icons.Filled.Settings, contentDescription = "设置")
@@ -84,23 +98,57 @@ fun ServerListScreen(
             }
         },
     ) { padding ->
+        val list = androidx.compose.foundation.lazy.rememberLazyListState()
+        val drag = remember(list) { ServerDrag(list) }
         Box(Modifier.fillMaxSize().padding(padding)) {
             when {
-                state.profiles.isEmpty() -> EmptyState()
+                state.profiles.isEmpty() && groups.size == 1 -> EmptyState()
                 else -> LazyColumn(
-                    contentPadding = PaddingValues(12.dp),
+                    state = list,
+                    modifier = drag.gesture { source, target ->
+                        viewModel.groups.save(groups.dropServer(source, target))
+                    },
+                    contentPadding = PaddingValues(12.dp, 12.dp, 12.dp, 96.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(state.profiles, key = { it.id }) { profile ->
-                        ServerRow(
-                            profile = profile,
-                            onConnect = { viewModel.connect(profile, onConnected) },
-                            onEdit = { onEditServer(profile.id) },
-                            onDelete = { pendingDelete = profile },
-                        )
+                    groups.forEachIndexed { index, group ->
+                        item(key = "folder:${group.name}") {
+                            Row(drag.mark("folder:${group.name}").fillMaxWidth().clickable {
+                                viewModel.groups.save(groups.map {
+                                    if (it == group) it.copy(folded = !it.folded) else it
+                                })
+                            }.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(if (group.folded) Icons.Default.Folder else Icons.Default.FolderOpen,
+                                    if (group.folded) "展开" else "折叠", tint = MaterialTheme.colorScheme.primary)
+                                Text(group.name.ifEmpty { "全部服务器" }, Modifier.weight(1f).padding(12.dp),
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(group.ids.size.toString(), Modifier.padding(end = 12.dp))
+                                if (group.name.isNotEmpty()) OrganizeMenu(index - 1, groups.size - 1,
+                                    move = { viewModel.groups.save(groups.shift(index, it)) },
+                                    edit = { editing = group.name },
+                                    delete = { deleting = true; editing = group.name })
+                            }
+                        }
+                        if (!group.folded) items(group.ids.size, key = { "site:${group.ids[it]}:$index" }) { position ->
+                            val profile = profiles.getValue(group.ids[position])
+                            ServerRow(profile, drag.mark("site:${profile.id}:$index"), onConnect = { viewModel.connect(profile, onConnected) }) {
+                                OrganizeMenu(position, group.ids.size, move = { delta ->
+                                    viewModel.groups.save(groups.map {
+                                        if (it == group) it.copy(ids = it.ids.shift(position, delta)) else it
+                                    })
+                                }, edit = { onEditServer(profile.id) }, delete = {
+                                    if (index == 0) pendingDelete = profile
+                                    else viewModel.groups.save(groups.map {
+                                        if (it == group) it.copy(ids = it.ids - profile.id) else it
+                                    })
+                                }, all = index == 0,
+                                    relocate = { editing = group.name; moving = profile.id })
+                            }
+                        }
                     }
                 }
             }
+            drag.preview(profiles)
         }
     }
 
@@ -139,11 +187,11 @@ private fun EmptyState() {
 @Composable
 private fun ServerRow(
     profile: ServerProfile,
+    modifier: Modifier,
     onConnect: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
+    actions: @Composable () -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onConnect).testTag("server-${profile.name}")) {
+    Card(modifier.fillMaxWidth().clickable(onClick = onConnect).testTag("server-${profile.name}")) {
         Row(
             Modifier.fillMaxWidth().padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -161,8 +209,7 @@ private fun ServerRow(
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = onEdit) { Icon(Icons.Filled.Edit, contentDescription = "编辑") }
-            IconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, contentDescription = "删除") }
+            actions()
         }
     }
 }

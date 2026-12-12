@@ -124,7 +124,7 @@ private fun FreeFtpNavHost(navController: NavHostController, container: AppConta
         drawerState = drawer,
         drawerContent = {
             AppNavigationDrawer(
-                profiles = serverState.profiles,
+                profiles = container.groups.ordered(serverState.profiles),
                 currentProfile = currentProfile,
                 currentRoute = entry?.destination?.route,
                 onHome = { scope.launch { drawer.close(); goHome() } },
@@ -135,6 +135,7 @@ private fun FreeFtpNavHost(navController: NavHostController, container: AppConta
                     scope.launch {
                         drawer.close()
                         if (profile == container.session.profile.value) {
+                            container.groups.visited(profile.id)
                             if (navController.currentDestination?.route != Routes.BROWSE &&
                                 !navController.popBackStack(Routes.BROWSE, inclusive = false)
                             ) {
