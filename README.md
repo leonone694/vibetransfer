@@ -4,7 +4,7 @@ Vibetransfer 是一个 Android 文件传输客户端。可以保存 SFTP、FTP�
 
 ## 安装和使用
 
-- 安装项目根目录 `dist/Vibetransfer-0.9.4-standard.apk`（网盘后端用 `-full.apk`）。需要 Android 8.0 或更新版本，支持 `arm64-v8a` 与 `x86_64`。应用 ID 为 `app.vibetransfer.android`，可和 FreeFTP 并排安装。
+- 安装项目根目录 `dist/Vibetransfer-0.9.5-standard.apk`（网盘后端用 `-full.apk`）。需要 Android 8.0 或更新版本，支持 `arm64-v8a` 与 `x86_64`。应用 ID 为 `app.vibetransfer.android`，可和 FreeFTP 并排安装。
 - 左上角菜单可打开导航侧边栏，直接返回主界面、切换已保存服务器，或进入传输队列和设置。系统返回键在文件浏览页逐级返回上级目录。
 - 在站点页添加服务器。第一次连接 SFTP 时，请将界面上的 SHA-256 主机指纹和服务器提供的指纹核对。
 - WebDAV 填写完整的 HTTP 或 HTTPS 地址，包含服务路径。Nextcloud 选择相应的服务器类型，可使用应用密码。下载续传需要服务器支持 HTTP Range。

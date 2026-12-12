@@ -90,7 +90,19 @@ class RcloneRemote(
         rc("operations/mkdir", at(path))
     }
 
-    override fun makeDirectories(path: String) = makeDirectory(path)
+    override fun makeDirectories(path: String) {
+        requireWritable(path)
+        var current = RemotePath.ROOT
+        for (segment in RemotePath.segments(path)) {
+            current = RemotePath.join(current, segment)
+            if (exists(current)) continue
+            try {
+                makeDirectory(current)
+            } catch (e: Exception) {
+                if (!exists(current)) throw e
+            }
+        }
+    }
 
     override fun deleteFile(path: String) {
         requireWritable(path)
