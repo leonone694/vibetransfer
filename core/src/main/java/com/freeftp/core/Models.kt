@@ -124,9 +124,9 @@ data class ServerProfile(
         } else if (host.isBlank()) {
             add(ValidationError("host", "请输入主机名或 IP 地址"))
         }
-        if (protocol == Protocol.SMB && (smbShare.isBlank() || smbShare == "." || smbShare == ".." ||
+        if (protocol == Protocol.SMB && smbShare.isNotEmpty() && (smbShare.isBlank() || smbShare == "." || smbShare == ".." ||
                 smbShare.any { it == '/' || it == '\\' || it.isISOControl() })) {
-            add(ValidationError("smbShare", "请填写共享名称，例如 Public"))
+            add(ValidationError("smbShare", "共享名称无效，请留空或填写单个共享名"))
         }
         if (port !in 1..65535) add(ValidationError("port", "Port must be between 1 and 65535"))
         if (credentials !is Credentials.Anonymous && credentials.username.isBlank()) {
@@ -139,6 +139,10 @@ data class ServerProfile(
             add(ValidationError("credentials", "私钥认证适用于 SFTP"))
         }
     }
+
+    val browsesSmbShares get() = protocol == Protocol.SMB && smbShare.isEmpty()
+
+    fun smbPath(path: String): String = RemotePath.normalize("/$smbShare/$path")
 
     val isValid: Boolean get() = validate().isEmpty()
 }

@@ -23,7 +23,7 @@
 ## 0.3.0 WebDAV、SMB 与图标
 
 - 使用项目根目录的 [logo.png](logo.png) 生成启动器图标，包含自适应图标、单色图标以及各密度位图资源。
-- rclone 工具链独立注册 WebDAV 和 SMB 后端，复用认证的 RC 文件操作和普通上传。WebDAV 下载使用 `cat --offset`，SMB 下载使用同一引擎的认证回环 RC Range 流，避免某些服务器在 CLI 关闭 SMB 会话时卡住。WebDAV 站点保存带路径的 HTTP(S) 地址与服务类型，SMB 站点保存共享名与可选的域。SMB 浏览范围是指定共享。两者的上传停止后从头重试。 [引擎入口](engine/main.go) · [站点配置映射](app/src/main/java/com/freeftp/app/engine/RcloneSite.kt)
+- rclone 工具链独立注册 WebDAV 和 SMB 后端，复用认证的 RC 文件操作和普通上传。WebDAV 下载使用 `cat --offset`，SMB 下载使用同一引擎的认证回环 RC Range 流，避免某些服务器在 CLI 关闭 SMB 会话时卡住。WebDAV 站点保存带路径的 HTTP(S) 地址与服务类型，SMB 站点保存共享名与可选的域。共享名留空时从主机列出共享，指定时以该共享为根。两者的上传停止后从头重试。 [引擎入口](engine/main.go) · [站点配置映射](app/src/main/java/com/freeftp/app/engine/RcloneSite.kt)
 - WebDAV 下载续传要求服务器提供有效的 HTTP Range 响应，遇到明确的范围读取错误时提供从头重试。SMB 站点使用 SMB 2/3 用户名密码认证。协议、地址、共享或域变化会使先前任务的站点绑定失效。
 
 签名 APK 已在 Android 16 x86_64 模拟器覆盖安装，应用详情显示新图标。两种协议都通过目录浏览、128 KiB 上传和 12 MiB 下载及跨重启续传，成品与源文件一致。WebDAV 使用 rclone 服务端测试。SMB 使用本地 SMB2 测试服务，上传验收服务把缺失文件状态映射为客户端识别的 `STATUS_OBJECT_NAME_NOT_FOUND`。Windows 和实际 NAS 留待验证。核心测试 293 项通过，3 项跳过。

@@ -26,7 +26,7 @@ class RcloneRemote(
     private var control: RcloneControl? = null
 
     val root: String get() = when (profile.protocol) {
-        Protocol.SMB -> "site:${profile.smbShare}/"
+        Protocol.SMB -> if (profile.browsesSmbShares) "site:" else "site:${profile.smbShare}/"
         Protocol.WEBDAV -> "site:"
         else -> "site:/"
     }
@@ -72,22 +72,38 @@ class RcloneRemote(
 
     override fun exists(path: String) = statOrNull(path) != null
 
+    internal fun requireWritable(path: String) {
+        require(!profile.browsesSmbShares || RemotePath.segments(path).size > 1) {
+            "请先进入共享目录"
+        }
+    }
+
     override fun makeDirectory(path: String) {
+        requireWritable(path)
         rc("operations/mkdir", at(path))
     }
 
     override fun makeDirectories(path: String) = makeDirectory(path)
 
-    override fun deleteFile(path: String) { rc("operations/deletefile", at(path)) }
+    override fun deleteFile(path: String) {
+        requireWritable(path)
+        rc("operations/deletefile", at(path))
+    }
 
-    override fun removeDirectory(path: String) { rc("operations/rmdir", at(path)) }
+    override fun removeDirectory(path: String) {
+        requireWritable(path)
+        rc("operations/rmdir", at(path))
+    }
 
     override fun deleteRecursively(path: String) {
+        requireWritable(path)
         require(path != "/") { "不能删除站点根目录" }
         if (stat(path).isDirectory) rc("operations/purge", at(path)) else deleteFile(path)
     }
 
     override fun rename(from: String, to: String) {
+        requireWritable(from)
+        requireWritable(to)
         if (from == to) return
         if (exists(to)) throw RemoteFileAlreadyExistsException(to)
         if (stat(from).isDirectory) {
@@ -112,7 +128,7 @@ class RcloneRemote(
             // Keep the read within RC. Some SMB servers stall on the CLI's session logoff
             // after already returning every requested byte.
             val env = if (limitKiB > 0) environment + ("RCLONE_BWLIMIT" to "${limitKiB}k") else environment
-            val objectPath = (listOf(profile.smbShare) + RemotePath.segments(path)).joinToString("/") { Uri.encode(it) }
+            val objectPath = RemotePath.segments(profile.smbPath(path)).joinToString("/") { Uri.encode(it) }
             engine.control(env, serveFiles = true).use { rc ->
                 watchdog(rc.child) { received ->
                     rc.readFile("[site:]/$objectPath", offset, count, profile.dataTimeoutMillis) {

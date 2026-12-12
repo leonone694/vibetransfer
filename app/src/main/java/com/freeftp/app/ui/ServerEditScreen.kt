@@ -140,8 +140,8 @@ fun ServerEditScreen(
                 )
             }
             if (form.protocol == Protocol.SMB) {
-                Field("共享名称", form.smbShare, { share -> viewModel.update { it.copy(smbShare = share) } },
-                    "smb-share", error = form.errorFor("smbShare"), placeholder = "Public")
+                Field("共享名称（可选）", form.smbShare, { share -> viewModel.update { it.copy(smbShare = share) } },
+                    "smb-share", error = form.errorFor("smbShare"), placeholder = "留空列出主机上的共享")
                 Field("域或工作组（可选）", form.smbDomain, { domain -> viewModel.update { it.copy(smbDomain = domain) } },
                     "smb-domain", placeholder = "WORKGROUP")
             }

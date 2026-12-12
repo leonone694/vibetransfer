@@ -47,11 +47,13 @@ data class BrowserState(
     val notice: String? = null,
     val serverName: String = "",
     val startPath: String = RemotePath.ROOT,
+    val browsesSmbShares: Boolean = false,
     val sessionEnded: Boolean = false,
     /** Remote paths of the selected entries; non-empty means selection mode is on. */
     val selected: Set<String> = emptySet(),
     val pendingBulk: PendingBulkAction? = null,
 ) {
+    val showingShares get() = browsesSmbShares && path == RemotePath.ROOT
     val selectionMode: Boolean get() = selected.isNotEmpty()
     val selectedEntries: List<RemoteFile> get() = entries.filter { it.path in selected }
 }
@@ -77,6 +79,7 @@ class BrowserViewModel(private val container: AppContainer) : ViewModel() {
         } else {
             _state.value = _state.value.copy(
                 serverName = profile.name,
+                browsesSmbShares = profile.browsesSmbShares,
                 path = profile.initialPath,
                 startPath = profile.initialPath,
             )

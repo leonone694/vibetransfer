@@ -215,9 +215,11 @@ internal class TransferRunner(
         RcloneRemote(profile, rclone, uploadLimitKiB = limitKiB).use { remote ->
             val destination = task.remotePath
             val temporary = task.remotePart
+            remote.requireWritable(destination)
             if (remote.exists(destination)) throw RemoteFileAlreadyExistsException(destination)
-            check(!remote.exists(temporary) || task.abandonedRemotePart) { "远端临时文件名冲突" }
-            if (task.abandonedRemotePart && remote.exists(temporary)) remote.deleteFile(temporary)
+            val temporaryExists = remote.exists(temporary)
+            check(!temporaryExists || task.abandonedRemotePart) { "远端临时文件名冲突" }
+            if (temporaryExists) remote.deleteFile(temporary)
             signal.check()
             updates.persist { it.copy(abandonedRemotePart = true) }
             val group = "transfer/${task.id}"

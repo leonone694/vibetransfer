@@ -210,7 +210,7 @@ fun BrowserScreen(
                             DropdownMenuItem(
                                 text = { Text("下载当前目录内容") },
                                 leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
-                                enabled = state.entries.isNotEmpty(),
+                                enabled = !state.showingShares && state.entries.isNotEmpty(),
                                 onClick = {
                                     showOverflow = false
                                     viewModel.downloadAll()
@@ -220,7 +220,7 @@ fun BrowserScreen(
                             DropdownMenuItem(
                                 text = { Text("多选") },
                                 leadingIcon = { Icon(Icons.Filled.Checklist, contentDescription = null) },
-                                enabled = state.entries.isNotEmpty(),
+                                enabled = !state.showingShares && state.entries.isNotEmpty(),
                                 onClick = {
                                     showOverflow = false
                                     viewModel.selectAll()
@@ -249,6 +249,7 @@ fun BrowserScreen(
             )
         },
         floatingActionButton = {
+            if (state.showingShares) return@Scaffold
             Box {
                 FloatingActionButton(
                     onClick = { showActions = true },
@@ -292,7 +293,8 @@ fun BrowserScreen(
             if (state.entries.isEmpty() && !state.loading) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        if (state.hiddenCount == 0) "当前文件夹为空" else "当前目录只有隐藏的点号文件",
+                        if (state.showingShares && state.hiddenCount == 0) "没有可见共享"
+                        else if (state.hiddenCount == 0) "当前文件夹为空" else "当前目录只有隐藏的点号文件",
                         modifier = Modifier.testTag("empty-folder"),
                     )
                 }
@@ -304,6 +306,7 @@ fun BrowserScreen(
                         grid = grid,
                         folderColor = preferences.folderColor,
                         fileColor = preferences.fileColor,
+                        showingShares = state.showingShares,
                         selectionMode = state.selectionMode,
                         selected = entry.path in state.selected,
                         onOpen = { viewModel.open(entry) },
@@ -425,6 +428,7 @@ private fun BrowserFileItem(
     grid: Boolean,
     folderColor: FileIconColor,
     fileColor: FileIconColor,
+    showingShares: Boolean,
     selectionMode: Boolean,
     selected: Boolean,
     onOpen: () -> Unit,
@@ -448,7 +452,7 @@ private fun BrowserFileItem(
                     else -> onView()
                 }
             },
-            onLongClick = onToggleSelected,
+            onLongClick = if (showingShares) null else onToggleSelected,
         )
         .testTag("entry-${entry.name}")
     val actions: @Composable () -> Unit = {
@@ -458,7 +462,7 @@ private fun BrowserFileItem(
                 modifier = Modifier.testTag("check-${entry.name}"),
             )
         } else {
-            FileActions(entry, onView, onDownload, onRename, onDelete)
+            if (!showingShares) FileActions(entry, onView, onDownload, onRename, onDelete)
         }
     }
 

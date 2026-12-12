@@ -230,7 +230,7 @@ class TransferQueue(
                 val service = if (it.protocol.isFtpFamily) "ftp" else it.protocol.name
                 when (it.protocol) {
                     Protocol.SMB -> RemoteTarget(service, it.host.lowercase(), it.port,
-                        ("/${it.smbShare}" + next.remotePath).lowercase())
+                        it.smbPath(next.remotePath).lowercase())
                     Protocol.WEBDAV -> {
                         val url = com.freeftp.core.parseWebDavUrl(it.host)
                         if (url == null) null else RemoteTarget(

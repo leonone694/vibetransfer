@@ -68,10 +68,15 @@ class ServerProfileValidationTest {
     }
 
     @Test
-    fun `SMB requires a share name distinct from its starting folder`() {
+    fun `SMB supports host browsing and direct share paths`() {
         val smb = profile(protocol = Protocol.SMB).copy(smbShare = "Shared files", initialPath = "/folder")
         assertTrue(smb.isValid)
-        for (invalid in listOf("", ".", "..", "Share/folder", "Share\\folder")) {
+        val host = smb.copy(smbShare = "")
+        assertTrue(host.isValid)
+        assertTrue(host.browsesSmbShares)
+        assertEquals("/Shared files/folder", host.smbPath("/Shared files/folder"))
+        assertEquals(host.smbPath("/Shared files/folder"), smb.smbPath("/folder"))
+        for (invalid in listOf(" ", ".", "..", "Share/folder", "Share\\folder")) {
             assertEquals(listOf("smbShare"), smb.copy(smbShare = invalid).validate().map { it.field })
         }
         assertEquals(listOf("credentials"), smb.copy(credentials = Credentials.Anonymous).validate().map { it.field })
