@@ -31,6 +31,7 @@ data class AppSettings(
     val downloadKiBPerSecond: Int = 0,
     val uploadKiBPerSecond: Int = 0,
     val startOnEnqueue: Boolean = true,
+    val networkProxy: String = "",
     val holdQueueOnFailure: Boolean = false,
     val keepScreenOn: Boolean = false,
     val showDotfiles: Boolean = true,
@@ -49,6 +50,7 @@ class AppSettingsStore(context: Context) {
             downloadKiBPerSecond = preferences.getInt("downloadKiBPerSecond", 0).coerceIn(0, MAX_RATE),
             uploadKiBPerSecond = preferences.getInt("uploadKiBPerSecond", 0).coerceIn(0, MAX_RATE),
             startOnEnqueue = preferences.getBoolean("startOnEnqueue", true),
+            networkProxy = preferences.getString("networkProxy", "").orEmpty(),
             holdQueueOnFailure = preferences.getBoolean("holdQueueOnFailure", false),
             keepScreenOn = preferences.getBoolean("keepScreenOn", false),
             showDotfiles = preferences.getBoolean("showDotfiles", true),
@@ -72,6 +74,7 @@ class AppSettingsStore(context: Context) {
             putInt("downloadKiBPerSecond", updated.downloadKiBPerSecond)
             putInt("uploadKiBPerSecond", updated.uploadKiBPerSecond)
             putBoolean("startOnEnqueue", updated.startOnEnqueue)
+            putString("networkProxy", updated.networkProxy)
             putBoolean("holdQueueOnFailure", updated.holdQueueOnFailure)
             putBoolean("keepScreenOn", updated.keepScreenOn)
             putBoolean("showDotfiles", updated.showDotfiles)

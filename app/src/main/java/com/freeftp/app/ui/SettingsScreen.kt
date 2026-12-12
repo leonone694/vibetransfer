@@ -89,6 +89,10 @@ fun SettingsScreen(
             ) { Text("使用默认目录") }
 
             HorizontalDivider()
+            SettingSection("网络代理")
+            ProxySetting(settings.networkProxy, false) { endpoint ->
+                store.update { it.copy(networkProxy = endpoint) }
+            }
             SettingSection("传输与队列")
             ChoiceSetting("同时传输的任务数", settings.parallelTasks, (1..4).toList(), { "$it 项" }) { value ->
                 store.update { it.copy(parallelTasks = value) }

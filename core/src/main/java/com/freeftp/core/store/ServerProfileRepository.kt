@@ -82,6 +82,7 @@ class ServerProfileRepository(
             "webDavServer" to profile.webDavServer.name,
             "smbShare" to profile.smbShare,
             "smbDomain" to profile.smbDomain,
+            "networkProxy" to profile.networkProxy,
             "sftpConcurrentReads" to profile.sftpOptions.concurrentReads.toString(),
             "sftpConcurrentWrites" to profile.sftpOptions.concurrentWrites.toString(),
             "sftpUseFstat" to profile.sftpOptions.useFstat.toString(),
@@ -160,6 +161,7 @@ class ServerProfileRepository(
             webDavServer = WebDavServer.entries.firstOrNull { it.name == fields["webDavServer"] } ?: WebDavServer.GENERIC,
             smbShare = fields["smbShare"].orEmpty(),
             smbDomain = fields["smbDomain"].orEmpty(),
+            networkProxy = fields["networkProxy"] ?: com.freeftp.core.NetworkProxy.GLOBAL,
             sftpOptions = SftpOptions(
                 concurrentReads = fields["sftpConcurrentReads"]?.toBooleanStrictOrNull() ?: true,
                 concurrentWrites = fields["sftpConcurrentWrites"].toBoolean(),

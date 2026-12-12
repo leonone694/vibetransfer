@@ -325,15 +325,15 @@ fun BrowserScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(state.entries, key = { it.path }) { item(it) }
+                        items(state.entries.size, key = { i -> "$i:${state.entries[i].path}" }) { item(state.entries[it]) }
                     }
                 } else {
                     LazyColumn(
                         contentPadding = PaddingValues(bottom = 88.dp),
                         modifier = Modifier.testTag("file-list"),
                     ) {
-                        items(state.entries, key = { it.path }) {
-                            item(it)
+                        items(state.entries.size, key = { i -> "$i:${state.entries[i].path}" }) {
+                            item(state.entries[it])
                             HorizontalDivider()
                         }
                     }

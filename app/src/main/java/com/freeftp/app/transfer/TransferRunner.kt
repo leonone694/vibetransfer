@@ -280,7 +280,7 @@ internal class TransferRunner(
         task: TransferTask, profile: ServerProfile, payload: File, signal: TransferControl,
         limitKiB: Int, updates: Updates,
     ) {
-        SftpRemoteClient(profile, hostKeys, HostKeyPolicy.STRICT).use { remote ->
+        SftpRemoteClient(profile, hostKeys, HostKeyPolicy.STRICT, rclone.proxy(profile.networkProxy)).use { remote ->
             signal.check()
             remote.connect()
             val destination = task.remotePath

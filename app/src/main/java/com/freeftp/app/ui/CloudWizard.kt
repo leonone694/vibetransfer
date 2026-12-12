@@ -61,22 +61,26 @@ class CloudWizard(private val engine: RcloneProcess) {
         }
     }
 
-    fun begin(name: String, vm: ServerEditViewModel) {
+    fun begin(name: String, vm: ServerEditViewModel, savedKey: String? = null) {
+        val previousDraft = draft
+        if (savedKey == draft) draft = ""
         reset()
         provider = name
         draft = UUID.randomUUID().toString()
-        next("", vm)
+        next("", vm, savedKey, previousDraft == savedKey)
     }
 
-    fun next(answer: String, vm: ServerEditViewModel) {
+    fun next(answer: String, vm: ServerEditViewModel, savedKey: String? = null, discardOld: Boolean = false) {
         if (busy) return
         val key = draft
+        val choice = vm.form.value.networkProxy
         val type = provider
         val previous = question
         val option = previous?.optJSONObject("Option")
         runStep {
             val rc = control ?: withContext(Dispatchers.IO) {
-                engine.control(engine.cloudEnvironment(key)).also {
+                engine.control(engine.cloudEnvironment(key) + com.freeftp.core.NetworkProxy.environment(
+                    engine.proxy(choice), com.freeftp.core.Protocol.CLOUD)).also {
                     if (!isActive) it.close()
                 }
             }.also { control = it }
@@ -93,8 +97,25 @@ class CloudWizard(private val engine: RcloneProcess) {
                         val value = if (option?.optBoolean("IsPassword") == true) engine.obscure(answer) else answer
                         opt.put("continue", true).put("state", previous.getString("State")).put("result", value)
                     }
-                    rc.call("config/create", params("name" to "site", "type" to type,
-                        "parameters" to JSONObject(), "opt" to opt), 300_000)
+                    val request = params("name" to "site", "type" to type,
+                        "parameters" to JSONObject(), "opt" to opt)
+                    var response = rc.call("config/create", request, 300_000)
+                    if (savedKey != null) {
+                        check(type == "drive" && engine.cloudFile(savedKey).isFile)
+                        val saved = engine.control(engine.cloudEnvironment(savedKey)).use {
+                            it.call("config/get", params("name" to "site"))
+                        }
+                        check(saved.getString("type") == type)
+                        for (field in listOf("client_id", "client_secret")) {
+                            check(response.getJSONObject("Option").getString("Name") == field)
+                            val value = saved.getString(field)
+                            check(value.isNotBlank())
+                            opt.put("continue", true).put("state", response.getString("State")).put("result", value)
+                            response = rc.call("config/create", request)
+                        }
+                        if (discardOld) engine.cloudFile(savedKey).delete()
+                    }
+                    response
                 }
             } finally {
                 watcher.cancel()
@@ -107,7 +128,7 @@ class CloudWizard(private val engine: RcloneProcess) {
                 check(result.optString("State").isEmpty() && engine.cloudFile(key).isFile)
                 question = null
                 vm.update { it.copy(host = type, username = type, password = key,
-                    name = it.name.ifBlank { services.first { entry -> entry.id == type }.title }) }
+                    name = it.name.ifBlank { services.firstOrNull { entry -> entry.id == type }?.title ?: type }) }
                 release()
             }
         }

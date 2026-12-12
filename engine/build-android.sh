@@ -29,6 +29,11 @@ install -m 644 "$source_dir/go.mod" "$source_dir/go.sum" .
 printf 'github.com/rclone/rclone %s %s\n' "$version" "$source_sum" >>go.sum
 printf 'github.com/rclone/rclone %s/go.mod h1:GbtP+qvCYwfEvv+qAfLGqbsy3+rZpeFN6QHScEByfHc=\n' "$version" >>go.sum
 cp "$root/engine/main.go" .
+# SMB has no proxy option. Reuse rclone's own SOCKS dialer without editing the module cache.
+cp -R "$source_dir" upstream
+chmod -R u+w upstream
+"$go" mod edit -replace github.com/rclone/rclone=./upstream
+python3 "$root/engine/smb-overlay.py" "$scratch/upstream"
 edition=${RCLONE_EDITION:-base}
 case "$edition" in
     base) libs="$root/app/src/main/jniLibs" ;;
@@ -43,7 +48,7 @@ if (( ${#abis[@]} == 0 )); then abis=(arm64-v8a); fi
 for abi in "${abis[@]}"; do
     case "$abi" in
         host-test)
-            "$go" build -mod=mod -tags "noselfupdate,$edition" -o "$root/app/build/test-engine-$edition" .
+            "$go" build -overlay=overlay.json -mod=mod -tags "noselfupdate,$edition" -o "$root/app/build/test-engine-$edition" .
             continue ;;
         arm64-v8a) arch=arm64; target=aarch64 ;;
         x86_64) arch=amd64; target=x86_64 ;;
@@ -53,7 +58,7 @@ for abi in "${abis[@]}"; do
     mkdir -p "$out"
     GOOS=android GOARCH="$arch" CGO_ENABLED=1 \
         CC="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/$target-linux-android26-clang" \
-        "$go" build -mod=mod -buildmode=pie -trimpath -tags "android,noselfupdate,$edition" \
+        "$go" build -overlay=overlay.json -mod=mod -buildmode=pie -trimpath -tags "android,noselfupdate,$edition" \
         -ldflags "-s -w -X github.com/rclone/rclone/fs.Version=$version -extldflags=-Wl,-z,max-page-size=16384" \
         -o "$scratch/librclone.so" .
     install -m 755 "$scratch/librclone.so" "$out/librclone.so"

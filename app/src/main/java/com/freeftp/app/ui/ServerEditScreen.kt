@@ -121,6 +121,10 @@ fun ServerEditScreen(
             }
 
             Field("站点名称", form.name, viewModel::setName, "name", error = form.errorFor("name"))
+            ProxySetting(form.networkProxy, true) { endpoint ->
+                if (form.protocol == Protocol.CLOUD && form.password.isEmpty()) viewModel.wizard.reset()
+                viewModel.update { it.copy(networkProxy = endpoint) }
+            }
             if (form.protocol == Protocol.CLOUD) {
                 CloudSettings(viewModel, form)
             } else {

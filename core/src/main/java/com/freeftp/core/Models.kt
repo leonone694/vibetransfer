@@ -112,6 +112,7 @@ data class ServerProfile(
     val webDavServer: WebDavServer = WebDavServer.GENERIC,
     val smbShare: String = "",
     val smbDomain: String = "",
+    val networkProxy: String = NetworkProxy.GLOBAL,
 ) {
     val usesTlsOrSsh: Boolean
         get() = protocol.encrypted || (protocol == Protocol.WEBDAV &&
@@ -119,6 +120,7 @@ data class ServerProfile(
 
     /** Field-level validation errors, empty when the profile is usable. */
     fun validate(): List<ValidationError> = buildList {
+        if (networkProxy != NetworkProxy.GLOBAL && !NetworkProxy.valid(networkProxy)) add(ValidationError("networkProxy", "请输入有效的主机和端口"))
         if (name.isBlank()) add(ValidationError("name", "Name must not be empty"))
         if (protocol == Protocol.CLOUD && (credentials !is Credentials.Password || credentials.password.isBlank())) {
             add(ValidationError("cloud", "请先完成云存储配置"))

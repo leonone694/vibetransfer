@@ -1,7 +1,8 @@
 package com.freeftp.app.ui
 
-import android.content.Intent
-import android.net.Uri
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Alignment
@@ -20,22 +21,20 @@ internal fun CloudSettings(vm: ServerEditViewModel, form: ServerForm) {
     val w = vm.wizard
     val context = LocalContext.current
     val url = w.authUrl
-    fun openBrowser() {
-        val uri = Uri.parse(url)
-        if (uri.scheme == "http" && uri.host in listOf("127.0.0.1", "localhost")) {
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                .onFailure { w.error = "无法打开浏览器" }
-        }
-    }
-    LaunchedEffect(url) { if (url.isNotEmpty()) openBrowser() }
     form.errorFor("cloud")?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     if (w.error.isNotEmpty()) Text(w.error, color = MaterialTheme.colorScheme.error)
     if (form.password.isNotEmpty()) {
         Text("${form.host} · 已配置")
+        if (form.host == "drive") {
+            OutlinedButton(onClick = {
+                vm.update { it.copy(host = "", username = "", password = "") }
+                w.begin("drive", vm, form.password)
+            }) { Text("沿用凭据重新配置") }
+        }
         OutlinedButton(onClick = {
             w.reset()
             vm.update { it.copy(host = "", username = "", password = "") }
-        }) { Text("重新配置") }
+        }) { Text(if (form.host == "drive") "更换凭据或服务" else "重新配置") }
         return
     }
     LaunchedEffect(Unit) { w.load() }
@@ -47,8 +46,17 @@ internal fun CloudSettings(vm: ServerEditViewModel, form: ServerForm) {
     if (w.busy) {
         LinearProgressIndicator(Modifier.fillMaxWidth())
         if (url.isNotEmpty()) {
-            Text("等待浏览器授权")
-            OutlinedButton(onClick = { openBrowser() }) { Text("重新打开浏览器") }
+            Text("等待本机授权")
+            SelectionContainer {
+                Text(url, color = MaterialTheme.colorScheme.primary)
+            }
+            OutlinedButton(onClick = {
+                val clip = ClipData.newPlainText("授权链接", url)
+                clip.description.extras = android.os.PersistableBundle().apply {
+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                }
+                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+            }) { Text("复制授权链接") }
         }
     } else if (provider.isEmpty()) {
         var search by remember { mutableStateOf("") }
@@ -81,12 +89,14 @@ internal fun CloudSettings(vm: ServerEditViewModel, form: ServerForm) {
         val label = when (name) {
             "client_id" -> "Client ID"
             "client_secret" -> "Client Secret"
-            "config_is_local" -> "使用本机浏览器授权"
+            "config_is_local" -> "生成本机授权链接"
             "config_fs_advanced" -> "编辑高级设置"
             else -> name
         }
         var answer by remember(step) { mutableStateOf(if (driveKey) "" else option.optString("DefaultStr")) }
-        if (driveKey) {
+        if (name == "config_is_local") {
+            Text("本机授权链接仅在此设备有效")
+        } else if (driveKey) {
             Text("请使用自己的 Google 桌面应用 OAuth 凭据。两项均为必填。")
         } else {
             Text(option.optString("Help"), style = MaterialTheme.typography.bodyMedium)

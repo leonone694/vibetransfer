@@ -20,13 +20,14 @@ class SshHostKeys(context: Context) : HostKeyStore {
             ?.substringAfter(' ') ?: error("请先在站点页确认 SSH 主机指纹")
 
     @Synchronized
-    fun confirm(profile: ServerProfile, acceptedFingerprint: String?) {
+    fun confirm(profile: ServerProfile, acceptedFingerprint: String?, proxy: String) {
         val known = fingerprintFor(profile.host, profile.port)
         if (known != null && acceptedFingerprint == null) return
 
         var failure: Exception? = null
         var record: String? = null
         SSHClient().use { client ->
+            if (proxy.isNotEmpty()) client.socketFactory = com.freeftp.core.NetworkProxy.sockets(proxy)
             client.connectTimeout = profile.connectTimeoutMillis
             client.timeout = profile.connectTimeoutMillis
             client.addHostKeyVerifier(object : HostKeyVerifier {

@@ -55,6 +55,7 @@ data class ServerForm(
     val webDavServer: WebDavServer = WebDavServer.GENERIC,
     val smbShare: String = "",
     val smbDomain: String = "",
+    val networkProxy: String = com.freeftp.core.NetworkProxy.GLOBAL,
     val errors: List<ValidationError> = emptyList(),
 ) {
     fun errorFor(field: String): String? = errors.firstOrNull { it.field == field }?.message
@@ -102,6 +103,7 @@ class ServerEditViewModel(
             webDavServer = existing.webDavServer,
             smbShare = existing.smbShare,
             smbDomain = existing.smbDomain,
+            networkProxy = existing.networkProxy,
         )
     }
 
@@ -211,6 +213,7 @@ class ServerEditViewModel(
             sftpOptions = form.sftpOptions,
             ftpOptions = form.ftpOptions,
             webDavServer = form.webDavServer,
+            networkProxy = form.networkProxy,
             smbShare = form.smbShare.trim().takeIf { form.protocol == Protocol.SMB }.orEmpty(),
             smbDomain = form.smbDomain.trim().takeIf { form.protocol == Protocol.SMB }.orEmpty(),
         )

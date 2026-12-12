@@ -63,6 +63,7 @@ class SftpRemoteClient(
     private val profile: ServerProfile,
     private val hostKeyStore: HostKeyStore = InMemoryHostKeyStore(),
     private val hostKeyPolicy: HostKeyPolicy = HostKeyPolicy.TRUST_ON_FIRST_USE,
+    private val proxyEndpoint: String = "",
 ) : RemoteClient {
 
     init {
@@ -84,6 +85,7 @@ class SftpRemoteClient(
         if (isConnected) return
         val verifier = TofuHostKeyVerifier(hostKeyStore, hostKeyPolicy)
         val client = SSHClient()
+        if (proxyEndpoint.isNotEmpty()) client.socketFactory = com.freeftp.core.NetworkProxy.sockets(proxyEndpoint)
         client.connectTimeout = profile.connectTimeoutMillis
         client.timeout = profile.dataTimeoutMillis
         client.addHostKeyVerifier(verifier)

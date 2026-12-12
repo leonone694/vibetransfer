@@ -30,7 +30,7 @@ class AppContainer(context: Context) {
     val settings = AppSettingsStore(context)
 
     val hostKeys by lazy { SshHostKeys(context) }
-    val rclone by lazy { RcloneProcess(context, hostKeys) }
+    val rclone by lazy { RcloneProcess(context, hostKeys) { settings.current.networkProxy } }
 
     /** The connection the browser and the transfer queue share. */
     val session: SessionHolder by lazy {

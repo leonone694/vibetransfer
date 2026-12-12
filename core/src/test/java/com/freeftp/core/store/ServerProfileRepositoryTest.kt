@@ -76,7 +76,7 @@ class ServerProfileRepositoryTest {
             host = "https://example.com/remote.php/dav/files/bob/",
             webDavServer = WebDavServer.NEXTCLOUD,
         )
-        val smb = profile(id = "smb", protocol = Protocol.SMB).copy(smbShare = "Shared files", smbDomain = "OFFICE")
+        val smb = profile(id = "smb", protocol = Protocol.SMB).copy(smbShare = "Shared files", smbDomain = "OFFICE", networkProxy = "localhost:1080")
         repository.save(dav)
         repository.save(smb)
         assertEquals(listOf(dav, smb), repository.load())
@@ -89,7 +89,7 @@ class ServerProfileRepositoryTest {
         val newFields = setOf(
             "lowLevelRetries", "sftpConcurrentReads", "sftpConcurrentWrites", "sftpUseFstat", "sftpSkipSymlinks",
             "sftpPacketKiB", "sftpOutstandingRequests", "sshjWriteWindow", "ftpDisableEpsv", "ftpDisableMlsd",
-            "webDavServer", "smbShare", "smbDomain",
+            "webDavServer", "smbShare", "smbDomain", "networkProxy",
         )
         store.writeText(store.readLines().filterNot { it.substringBefore('=') in newFields }.joinToString("\n"))
         assertEquals(original, repository.load().single())

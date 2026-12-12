@@ -17,10 +17,12 @@ import org.json.JSONObject
 
 internal fun params(vararg items: Pair<String, Any>): JSONObject = JSONObject(mapOf(*items))
 
-class RcloneProcess(context: Context, private val hostKeys: SshHostKeys) {
+class RcloneProcess(context: Context, private val hostKeys: SshHostKeys, private val globalProxy: () -> String) {
     private val executable = File(context.applicationInfo.nativeLibraryDir, "librclone.so").absolutePath
     private val directory = File(context.filesDir, "rclone").apply { mkdirs() }
     val version: String by lazy { start(emptyMap(), listOf("version")).use { it.output() }.lineSequence().first() }
+
+    fun proxy(choice: String) = com.freeftp.core.NetworkProxy.resolve(choice, globalProxy())
 
     fun remoteEnvironment(profile: ServerProfile): Map<String, String> =
         (if (profile.protocol == Protocol.CLOUD) {
@@ -28,6 +30,7 @@ class RcloneProcess(context: Context, private val hostKeys: SshHostKeys) {
             cloudEnvironment(key).also { check(cloudFile(key).isFile) { "云存储配置缺失，请重新授权" } }
         } else buildSiteConfig(profile, ::obscure) { hostKeys.publicKey(profile) }
             .mapKeys { "RCLONE_CONFIG_SITE_${it.key}" }) + buildMap {
+                putAll(com.freeftp.core.NetworkProxy.environment(proxy(profile.networkProxy), profile.protocol))
                 put("RCLONE_CONTIMEOUT", "${profile.connectTimeoutMillis}ms")
                 put("RCLONE_TIMEOUT", "${profile.dataTimeoutMillis}ms")
                 put("RCLONE_LOW_LEVEL_RETRIES", profile.lowLevelRetries.toString())
@@ -76,6 +79,7 @@ class RcloneProcess(context: Context, private val hostKeys: SshHostKeys) {
         ).directory(directory)
         builder.environment().apply {
             keys.removeAll { it.startsWith("RCLONE_") }
+            keys.removeAll { it.lowercase() in setOf("http_proxy", "https_proxy", "all_proxy", "no_proxy") }
             putAll(environment)
             put("VIBETRANSFER_WATCH_STDIN", if (watch) "1" else "0")
         }
