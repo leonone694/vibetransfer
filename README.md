@@ -41,4 +41,4 @@ Go 模块下载慢时，可在构建引擎的命令前加 `GOPROXY=https://gopro
 
 Debug APK 位于 `app/build/outputs/apk/debug/`。`assembleRelease` 生成 release APK，发行时用同一把应用签名密钥签名。适配层在 `app/src/main/java/com/freeftp/app/engine/`，任务调度及断点处理在同级的 `transfer/`。
 
-内置 rclone v1.76.1 和 SSHJ 0.40.0。rclone 构建注册了 SFTP、FTP/FTPS、WebDAV、SMB 和本地后端。后续可以独立升级引擎，或添加后端和站点配置。实现差异和后续验收见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。
+内置 rclone v1.76.1 和 SSHJ 0.40.0。rclone 构建注册了 SFTP、FTP/FTPS、WebDAV、SMB、本地后端以及各种云盘。后续可以独立升级引擎，或添加后端和站点配置。实现差异和后续验收见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。
