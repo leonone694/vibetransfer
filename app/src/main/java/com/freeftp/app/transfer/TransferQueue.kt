@@ -36,9 +36,10 @@ class TransferQueue(
     engine: RcloneProcess,
     hostKeys: SshHostKeys,
 ) {
-    private val work = File(context.filesDir, "transfer-work")
     private val file = AtomicFile(File(context.filesDir, "transfers.json"))
-    private val runner = TransferRunner(context, engine, hostKeys, DownloadPublisher(context, downloads), work)
+    private val publisher = DownloadPublisher(context, downloads)
+    private val sessions = TransferSessions(engine, hostKeys)
+    private val runner = TransferRunner(context, sessions, publisher)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val actions = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val lock = Any()
@@ -50,6 +51,10 @@ class TransferQueue(
     val isPaused = _isPaused.asStateFlow()
 
     private val running = mutableMapOf<String, RunningTask>()
+
+    init {
+        File(context.filesDir, "transfer-work").deleteRecursively()
+    }
 
     private data class RunningTask(val remoteTarget: RemoteTarget?, val signal: TransferControl)
 
@@ -178,12 +183,17 @@ class TransferQueue(
         if (task.state !in setOf(TransferState.PAUSED, TransferState.STOPPED, TransferState.FAILED)) return@modify
         if (task.committing || (task.restartRequired && !fromStart)) return@modify
         val next = if (fromStart) {
+            if (task.engine == TransferEngine.RCLONE_DOWNLOAD && task.outputPending) {
+                publisher.abort(task.outputUri)
+            }
             task.copy(
                 engine = if (task.engine == TransferEngine.SSHJ_UPLOAD) TransferEngine.RCLONE_UPLOAD else task.engine,
                 checkpoint = 0,
                 transferred = 0,
                 sourceModified = null,
                 restartRequired = false,
+                outputUri = if (task.engine == TransferEngine.RCLONE_DOWNLOAD) null else task.outputUri,
+                outputPending = if (task.engine == TransferEngine.RCLONE_DOWNLOAD) false else task.outputPending,
             )
         } else {
             task
@@ -209,7 +219,7 @@ class TransferQueue(
     }
 
     private fun discardLocal(task: TransferTask) {
-        File(work, task.id).delete()
+        if (task.outputPending) publisher.abort(task.outputUri)
         val grantUri = task.treeUri ?: task.localPath
         val others = _tasks.value.any {
             it.id != task.id && (it.treeUri ?: it.localPath) == grantUri &&
@@ -327,11 +337,13 @@ class TransferQueue(
             val output = runner.run(task, profile, signal, limit, updates)
             synchronized(lock) {
                 val row = current(id)
-                put(row.copy(
+                val completed = row.copy(
                     state = TransferState.COMPLETED, checkpoint = row.total, transferred = row.total,
-                    outputUri = output, committing = false, abandonedRemotePart = false, speed = 0,
-                ))
-                discardLocal(row)
+                    outputUri = output, outputPending = false, committing = false,
+                    abandonedRemotePart = false, speed = 0,
+                )
+                put(completed)
+                discardLocal(completed)
             }
         } catch (e: Exception) {
             synchronized(lock) {

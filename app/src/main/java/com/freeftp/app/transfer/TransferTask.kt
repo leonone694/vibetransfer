@@ -25,6 +25,7 @@ data class TransferTask(
     val state: TransferState = TransferState.QUEUED,
     val treeUri: String? = null,
     val outputUri: String? = null,
+    val outputPending: Boolean = false,
     val sourceModified: Long? = null,
     val checkpoint: Long = 0,
     val total: Long = -1,
@@ -32,7 +33,6 @@ data class TransferTask(
     val speed: Long = 0,
     val error: String? = null,
     val restartRequired: Boolean = false,
-    val staged: Boolean = false,
     val committing: Boolean = false,
     val abandonedRemotePart: Boolean = false,
 ) {
@@ -56,12 +56,12 @@ data class TransferTask(
         put("state", state.name)
         put("tree", treeUri)
         put("output", outputUri)
+        put("outputPending", outputPending)
         put("modified", sourceModified)
         put("checkpoint", checkpoint)
         put("total", total)
         put("error", error)
         put("restart", restartRequired)
-        put("staged", staged)
         put("committing", committing)
         put("abandonedRemotePart", abandonedRemotePart)
     }
@@ -79,12 +79,12 @@ data class TransferTask(
                 state = TransferState.valueOf(getString("state")),
                 treeUri = optionalString("tree"),
                 outputUri = optionalString("output"),
+                outputPending = optBoolean("outputPending"),
                 sourceModified = if (isNull("modified")) null else getLong("modified"),
                 checkpoint = getLong("checkpoint"),
                 total = getLong("total"),
                 error = optionalString("error"),
                 restartRequired = optBoolean("restart"),
-                staged = optBoolean("staged"),
                 committing = optBoolean("committing"),
                 abandonedRemotePart = optBoolean("abandonedRemotePart"),
             )

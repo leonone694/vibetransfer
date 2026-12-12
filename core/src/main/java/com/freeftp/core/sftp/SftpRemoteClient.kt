@@ -24,6 +24,7 @@ import com.freeftp.core.Transfers
 import com.freeftp.core.TransportException
 import com.freeftp.core.UnsupportedFeatureException
 import com.freeftp.core.sortedForDisplay
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -432,7 +433,9 @@ class SftpRemoteClient(
      * checkpoint, while the actual server length may include a final unacknowledged block.
      */
     fun writeUploadPart(
-        source: java.io.File,
+        source: InputStream,
+        sourceOffset: Long,
+        length: Long,
         path: String,
         checkpoint: Long,
         checkCancelled: () -> Unit,
@@ -448,28 +451,47 @@ class SftpRemoteClient(
         if (attributes != null && attributes.type != FileMode.Type.REGULAR) {
             throw RemoteException("远端临时路径不是普通文件")
         }
-        if (offset < checkpoint || offset > source.length()) {
+        if (offset < checkpoint || offset > length) {
             throw RemoteException("远端临时文件长度发生变化，请从头重试")
         }
         val block = ByteArray(32 * 1024)
-        java.io.RandomAccessFile(source, "r").use { local ->
-            if (offset > 0) {
-                val remoteBytes = ByteArray(block.size)
-                val verifyFrom = maxOf(0L, checkpoint - 64 * 1024)
-                local.seek(verifyFrom)
+        val validationStart = maxOf(0L, offset - VERIFY_WINDOW)
+        if (sourceOffset > validationStart) {
+            throw RemoteException("本地读取位置与上传断点不一致，请从头重试")
+        }
+        java.io.DataInputStream(source).use { local ->
+            if (sourceOffset < validationStart) {
+                try {
+                    local.skipFully(validationStart - sourceOffset)
+                } catch (_: EOFException) {
+                    throw RemoteException("源文件已缩短，请从头重试")
+                }
+            }
+            // The remote temporary file is private to this upload. Validate a bounded
+            // window at the checkpoint rather than rereading every uploaded byte;
+            // combined with source size/modification checks this keeps resume O(1).
+            if (validationStart < offset) {
+                val window = (offset - validationStart).toInt()
+                val remoteBytes = ByteArray(window)
+                val localBytes = ByteArray(window)
                 sftp().open(path, EnumSet.of(OpenMode.READ)).use { handle ->
-                    var position = verifyFrom
-                    while (position < offset) {
+                    var position = validationStart
+                    var read = 0
+                    while (read < window) {
                         checkCancelled()
-                        val size = minOf(block.size.toLong(), offset - position).toInt()
-                        val count = handle.read(position, remoteBytes, 0, size)
+                        val count = handle.read(position, remoteBytes, read, window - read)
                         if (count <= 0) throw RemoteException("无法读取上传断点")
-                        local.readFully(block, 0, count)
-                        if ((0 until count).any { block[it] != remoteBytes[it] }) {
-                            throw RemoteException("远端临时文件内容不一致，请从头重试")
-                        }
+                        read += count
                         position += count
                     }
+                }
+                try {
+                    local.readFully(localBytes)
+                } catch (_: EOFException) {
+                    throw RemoteException("源文件已缩短，请从头重试")
+                }
+                if (!localBytes.contentEquals(remoteBytes)) {
+                    throw RemoteException("远端临时文件内容不一致，请从头重试")
                 }
             }
             checkCancelled()
@@ -478,7 +500,6 @@ class SftpRemoteClient(
             } else {
                 EnumSet.of(OpenMode.WRITE)
             }
-            local.seek(offset)
             sftp().open(path, modes).use { handle ->
                 val packetSize = sftp().sftpEngine.subsystem.remoteMaxPacketSize - handle.outgoingPacketOverhead
                 check(packetSize > 0) { "SFTP packet size is too small" }
@@ -489,8 +510,13 @@ class SftpRemoteClient(
                     var confirmedAt = System.nanoTime()
                     progress(confirmed)
                     while (true) {
+                        checkCancelled()
                         val count = local.read(block, 0, chunkSize)
-                        if (count < 0) break
+                        if (count < 0) {
+                            if (position != length) throw RemoteException("源文件已缩短，请从头重试")
+                            break
+                        }
+                        if (position + count > length) throw RemoteException("源文件已增长，请从头重试")
                         try {
                             checkCancelled()
                             beforeWrite(count)
@@ -514,7 +540,7 @@ class SftpRemoteClient(
                 }
             }
         }
-        if (sftp().size(path) != source.length()) throw RemoteException("远端临时文件大小不一致")
+        if (sftp().size(path) != length) throw RemoteException("远端临时文件大小不一致")
     }
 
     // ---------------------------------------------------------------- error mapping
@@ -573,11 +599,24 @@ class SftpRemoteClient(
         )
     }
 
-    private companion object {
+    private fun InputStream.skipFully(count: Long) {
+        var remaining = count
+        val buffer = ByteArray(64 * 1024)
+        while (remaining > 0) {
+            val read = read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (read < 0) throw EOFException("source ended before the upload checkpoint")
+            remaining -= read
+        }
+    }
+
+    companion object {
         /** Outstanding read-ahead requests; keeps the pipe full over a high-latency link. */
-        const val READ_AHEAD_CHUNKS = 16
+        private const val READ_AHEAD_CHUNKS = 16
 
         /** Bytes per outgoing SFTP write packet. */
-        const val WRITE_CHUNK_SIZE = 32 * 1024
+        private const val WRITE_CHUNK_SIZE = 32 * 1024
+
+        /** Bound on resume verification reads, independent of the upload size. */
+        const val VERIFY_WINDOW = 64L * 1024
     }
 }

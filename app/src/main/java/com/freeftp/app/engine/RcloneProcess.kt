@@ -159,9 +159,17 @@ class RcloneControl(
     private val port: Int,
     private val auth: String,
 ) : Closeable {
-    internal fun readFile(path: String, offset: Long, count: Long, timeout: Int, read: (java.io.InputStream) -> Unit) {
+    internal fun readFile(
+        path: String,
+        offset: Long,
+        count: Long,
+        timeout: Int,
+        onInterrupt: ((() -> Unit)?) -> Unit = {},
+        read: (java.io.InputStream) -> Unit,
+    ) {
         val connection = connect(path, timeout)
         try {
+            onInterrupt { connection.disconnect() }
             val ranged = offset > 0 || count >= 0
             connection.setRequestProperty("Accept-Encoding", "identity")
             if (ranged) {
@@ -177,6 +185,7 @@ class RcloneControl(
             }
             connection.inputStream.use(read)
         } finally {
+            onInterrupt(null)
             connection.disconnect()
         }
     }

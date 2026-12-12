@@ -20,10 +20,15 @@ import org.json.JSONObject
 class RcloneRemote(
     val profile: ServerProfile,
     private val engine: RcloneProcess,
-    private val uploadLimitKiB: Int = 0,
+    private val serveFiles: Boolean = false,
     private var attempt: com.freeftp.app.ConnectionAttempt? = null,
 ) : RemoteClient {
-    private val environment by lazy { engine.remoteEnvironment(profile) }
+    private val environment by lazy {
+        val env = engine.remoteEnvironment(profile)
+        // The upload bridge is a loopback HTTP server; never send it through a
+        // user-configured HTTP/SOCKS proxy.
+        if (env.containsKey("HTTP_PROXY")) env + ("NO_PROXY" to "127.0.0.1,localhost") else env
+    }
     private var control: RcloneControl? = null
 
     val root: String get() = when (profile.protocol) {
@@ -35,15 +40,15 @@ class RcloneRemote(
     override val protocol get() = profile.protocol
     override val isConnected get() = control != null
 
+    @Synchronized
     override fun connect() {
         if (control == null) {
-            val rcEnvironment = if (uploadLimitKiB > 0) environment + ("RCLONE_BWLIMIT" to "${uploadLimitKiB}k")
-                else environment
-            control = engine.control(rcEnvironment, attempt = attempt)
+            control = engine.control(environment, serveFiles = serveFiles, attempt = attempt)
             attempt = null
         }
     }
 
+    @Synchronized
     override fun disconnect() {
         control?.close()
         control = null
@@ -122,36 +127,20 @@ class RcloneRemote(
         path: String,
         offset: Long,
         count: Long = -1,
-        limitKiB: Int = 0,
-        watchdog: (RcloneChild, (() -> Unit) -> Unit) -> Unit = { _, read -> read {} },
-        read: (InputStream, received: () -> Unit) -> Unit,
+        onInterrupt: ((() -> Unit)?) -> Unit = {},
+        read: (InputStream) -> Unit,
     ) {
-        if (protocol == Protocol.SMB) {
-            // Keep the read within RC. Some SMB servers stall on the CLI's session logoff
-            // after already returning every requested byte.
-            val env = if (limitKiB > 0) environment + ("RCLONE_BWLIMIT" to "${limitKiB}k") else environment
-            val objectPath = RemotePath.segments(profile.smbPath(path)).joinToString("/") { Uri.encode(it) }
-            engine.control(env, serveFiles = true).use { rc ->
-                watchdog(rc.child) { received ->
-                    rc.readFile("[site:]/$objectPath", offset, count, profile.dataTimeoutMillis) {
-                        read(it, received)
-                    }
-                }
-            }
-            return
-        }
-        engine.start(environment, listOf("cat", "--offset", offset.toString(), "--count", count.toString(),
-            "--bwlimit", "${limitKiB}k", "--", operand(path))).use { child ->
-            watchdog(child) { received ->
-                try {
-                    read(child.process.inputStream, received)
-                } catch (e: java.io.EOFException) {
-                    child.finish()
-                    throw e
-                }
-                child.finish()
-            }
-        }
+        check(serveFiles) { "this rclone session was not started with --rc-serve" }
+        connect()
+        checkNotNull(control).readFile(
+            rcPath(path), offset, count, profile.dataTimeoutMillis, onInterrupt,
+        ) { input -> read(input) }
+    }
+
+    private fun rcPath(path: String): String {
+        val parts = if (protocol == Protocol.SMB) RemotePath.segments(profile.smbPath(path))
+            else RemotePath.segments(path)
+        return "[site:]/" + parts.joinToString("/") { Uri.encode(it) }
     }
 
     override fun download(
@@ -162,7 +151,7 @@ class RcloneRemote(
         cancellation: CancellationSignal,
     ) {
         val total = stat(remotePath).size
-        readStream(remotePath, offset) { input, _ ->
+        readStream(remotePath, offset) { input ->
             val bytes = ByteArray(128 * 1024)
             var copied = offset
             while (true) {
