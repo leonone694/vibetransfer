@@ -2,7 +2,10 @@ package com.freeftp.app.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -38,7 +41,7 @@ internal fun CloudSettings(vm: ServerEditViewModel, form: ServerForm) {
     LaunchedEffect(Unit) { w.load() }
     val provider = w.provider
     if (provider.isNotEmpty()) {
-        Text(w.services.firstOrNull { it.first == provider }?.second ?: provider,
+        Text(w.services.firstOrNull { it.id == provider }?.title ?: provider,
             style = MaterialTheme.typography.titleMedium)
     }
     if (w.busy) {
@@ -50,14 +53,21 @@ internal fun CloudSettings(vm: ServerEditViewModel, form: ServerForm) {
     } else if (provider.isEmpty()) {
         var search by remember { mutableStateOf("") }
         Field("搜索云存储服务", search, { search = it }, "cloud-search")
-        val matches = w.services.filter { "${it.first} ${it.second}".contains(search.trim(), true) }
+        val matches = w.services.filter { "${it.id} ${it.title} ${it.description}".contains(search.trim(), true) }
         if (matches.isEmpty()) Text("没有匹配的服务")
         if (w.services.isEmpty()) TextButton(onClick = { w.load() }) { Text("重新加载") }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
-            items(matches) { (name, title) ->
-                TextButton(onClick = { w.begin(name, vm) }, modifier = Modifier.fillMaxWidth()) {
-                    Text(title, Modifier.weight(1f))
-                    Text(name, style = MaterialTheme.typography.labelSmall)
+            items(matches, key = { it.id }) { service ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { w.begin(service.id, vm) }
+                        .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(service.title, Modifier.weight(1f), maxLines = 2,
+                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                    if (!service.title.equals(service.id, true)) Text(service.id,
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -94,7 +104,8 @@ internal fun CloudSettings(vm: ServerEditViewModel, form: ServerForm) {
                     items(examples.length()) { i ->
                         val choice = examples.getJSONObject(i)
                         val value = choice.getString("Value")
-                        TextButton(onClick = { answer = value }) {
+                        Row(Modifier.fillMaxWidth().clickable { answer = value }
+                            .heightIn(min = 48.dp).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(listOf(value, choice.optString("Help")).filter { it.isNotBlank() }.joinToString(" · "))
                         }
                     }

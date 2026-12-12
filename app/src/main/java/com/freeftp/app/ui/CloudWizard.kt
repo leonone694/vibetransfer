@@ -6,8 +6,15 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.util.UUID
 
+data class CloudService(val id: String, val description: String) {
+    val title = when (id) {
+        "s3" -> "Amazon S3 及兼容存储"
+        else -> description.lineSequence().first().trim().takeIf { it.length in 1..60 } ?: id
+    }
+}
+
 class CloudWizard(private val engine: RcloneProcess) {
-    var services by mutableStateOf(listOf<Pair<String, String>>())
+    var services by mutableStateOf(listOf<CloudService>())
     var provider by mutableStateOf("")
     var question by mutableStateOf<JSONObject?>(null)
     var busy by mutableStateOf(false)
@@ -29,8 +36,8 @@ class CloudWizard(private val engine: RcloneProcess) {
                 "chunker","compress","hasher","cache","memory","fake","test","archive","combine","filefabric")
             services = List(list.length()) { index ->
                 val item = list.getJSONObject(index)
-                item.getString("Name") to item.getString("Description")
-            }.filter { it.first !in excluded }.sortedBy { it.second.lowercase() }
+                CloudService(item.getString("Name"), item.getString("Description"))
+            }.filter { it.id !in excluded }.sortedBy { it.title.lowercase() }
             if (services.isEmpty()) error = "当前引擎未包含云存储服务"
         }
     }
@@ -100,7 +107,7 @@ class CloudWizard(private val engine: RcloneProcess) {
                 check(result.optString("State").isEmpty() && engine.cloudFile(key).isFile)
                 question = null
                 vm.update { it.copy(host = type, username = type, password = key,
-                    name = it.name.ifBlank { services.first { entry -> entry.first == type }.second }) }
+                    name = it.name.ifBlank { services.first { entry -> entry.id == type }.title }) }
                 release()
             }
         }
