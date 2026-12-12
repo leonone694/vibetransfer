@@ -8,10 +8,13 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import org.json.JSONObject
 
@@ -159,6 +162,84 @@ class RcloneControl(
     private val port: Int,
     private val auth: String,
 ) : Closeable {
+    internal fun uploadFile(
+        fs: String,
+        remote: String,
+        fileName: String,
+        input: java.io.InputStream,
+        length: Long,
+        timeout: Int,
+        onInterrupt: ((() -> Unit)?) -> Unit = {},
+        onChunk: (Int, () -> Unit) -> Unit = { _, _ -> },
+        onProgress: (Long) -> Unit = {},
+    ) {
+        require(fileName.none { it == '\r' || it == '\n' }) { "文件名不能包含换行" }
+        val boundary = "----Vibetransfer${UUID.randomUUID().toString().replace("-", "")}"
+        val escapedName = fileName.replace("\\", "\\\\").replace("\"", "\\\"")
+        val header = (
+            "--$boundary\r\n" +
+                "Content-Disposition: form-data; name=\"file\"; filename=\"$escapedName\"\r\n" +
+                "Content-Type: application/octet-stream\r\n\r\n"
+            ).toByteArray(Charsets.UTF_8)
+        val footer = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+        val query = "fs=${URLEncoder.encode(fs, "UTF-8")}&remote=${URLEncoder.encode(remote, "UTF-8")}"
+        val connection = connect("operations/uploadfile?$query", timeout)
+        val finished = AtomicBoolean(false)
+        val timedOut = AtomicBoolean(false)
+        val lastActivity = AtomicLong(System.currentTimeMillis())
+        val watchdog = thread(name = "rclone-upload-watchdog", isDaemon = true) {
+            while (!finished.get()) {
+                if (System.currentTimeMillis() - lastActivity.get() >= timeout) {
+                    timedOut.set(true)
+                    connection.disconnect()
+                    return@thread
+                }
+                Thread.sleep(250)
+            }
+        }
+        try {
+            onInterrupt { connection.disconnect() }
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(header.size.toLong() + length + footer.size)
+            connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            connection.setRequestProperty("Accept", "application/json")
+            connection.outputStream.use { output ->
+                output.write(header)
+                val buffer = ByteArray(256 * 1024)
+                var written = 0L
+                while (written < length) {
+                    val count = input.read(buffer, 0, minOf(buffer.size.toLong(), length - written).toInt())
+                    if (count < 0) throw java.io.EOFException("源文件比记录的长度短")
+                    onChunk(count) { lastActivity.set(System.currentTimeMillis()) }
+                    output.write(buffer, 0, count)
+                    written += count
+                    lastActivity.set(System.currentTimeMillis())
+                    onProgress(written)
+                }
+                if (input.read() >= 0) throw java.io.IOException("源文件已增长，请从头重试")
+                output.write(footer)
+            }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val message = runCatching { JSONObject(body).optString("error") }.getOrNull()
+                    .orEmpty().ifBlank { "rclone 上传失败，HTTP $code" }
+                error(message.take(1000))
+            }
+            if (timedOut.get()) throw java.io.IOException("上传超时，没有检测到传输进度")
+        } catch (e: java.io.IOException) {
+            if (timedOut.get()) throw java.io.IOException("上传超时，没有检测到传输进度", e)
+            throw e
+        } finally {
+            finished.set(true)
+            onInterrupt(null)
+            connection.disconnect()
+            watchdog.join(1_000)
+        }
+    }
+
     internal fun readFile(
         path: String,
         offset: Long,

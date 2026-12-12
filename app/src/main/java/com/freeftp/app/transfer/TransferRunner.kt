@@ -3,7 +3,6 @@ package com.freeftp.app.transfer
 import android.content.Context
 import android.os.SystemClock
 import com.freeftp.app.engine.RcloneRemote
-import com.freeftp.app.engine.params
 import com.freeftp.app.storage.DownloadPublisher
 import com.freeftp.core.Protocol
 import com.freeftp.core.RemoteFileAlreadyExistsException
@@ -212,72 +211,36 @@ internal class TransferRunner(
             val temporary = task.remotePart
             remote.requireWritable(destination)
             if (remote.exists(destination)) throw RemoteFileAlreadyExistsException(destination)
-            val temporaryExists = remote.exists(temporary)
-            check(!temporaryExists || task.abandonedRemotePart) { "远端临时文件名冲突" }
-            if (temporaryExists) remote.deleteFile(temporary)
+            if (remote.exists(temporary)) remote.deleteFile(temporary)
             signal.check()
             updates.persist { it.copy(abandonedRemotePart = true) }
-            val group = "transfer/${task.id}"
             val limiter = TransferRateLimit(limitKiB, signal)
-            UploadStream(source, limiter::before).use { stream ->
-                val job = remote.rc("operations/copyurl", params(
-                    "url" to stream.url,
-                    "fs" to remote.root,
-                    "remote" to RcloneRemote.relative(temporary),
-                    "_async" to true,
-                    "_group" to group,
-                )).getLong("jobid")
-                val jobParameters = params("jobid" to job)
-                var stopSent = false
-                var stopTime = 0L
-                var lastData = SystemClock.elapsedRealtime()
-                var mostBytes = 0L
-                var timedOut = false
-                val idleTimeout = profile.dataTimeoutMillis
-                while (true) {
-                    val state = remote.rc("job/status", jobParameters)
-                    if (state.getBoolean("finished")) {
-                        if (stopSent || signal.action != null) {
-                            runCatching { if (remote.exists(temporary)) remote.deleteFile(temporary) }
+            try {
+                source.open().use { input ->
+                    remote.uploadFile(
+                        path = temporary,
+                        input = input,
+                        length = source.length,
+                        timeoutMillis = profile.dataTimeoutMillis,
+                        onInterrupt = signal::onInterrupt,
+                        onChunk = { count, keepAlive ->
                             signal.check()
-                            check(!timedOut) { "上传超时，没有检测到传输进度" }
-                        }
-                        if (!state.getBoolean("success")) {
-                            stream.failure()?.let {
-                                throw java.io.IOException("读取源文件失败：${it.message}", it)
-                            }
-                            error(state.optString("error", "上传失败"))
-                        }
-                        break
-                    }
-                    val now = SystemClock.elapsedRealtime()
-                    val stats = remote.rc("core/stats", params("group" to group))
-                    val bytes = stats.optLong("bytes")
-                    if (bytes > mostBytes) {
-                        mostBytes = bytes
-                        lastData = now
-                    }
-                    if (!stopSent && (signal.action != null || now - lastData >= idleTimeout)) {
-                        timedOut = signal.action == null
-                        runCatching { remote.rc("job/stop", jobParameters) }
-                        stream.close()
-                        stopSent = true
-                        stopTime = now
-                    }
-                    if (stopSent && now - stopTime > 5_000) {
-                        signal.check()
-                        error("上传超时，没有检测到传输进度")
-                    }
-                    updates.progress(bytes.coerceAtMost(source.length), source.length)
-                    Thread.sleep(250)
+                            limiter.before(count, keepAlive)
+                        },
+                        onProgress = { bytes -> updates.progress(bytes, source.length) },
+                    )
                 }
-                stream.verify()
+            } catch (e: Exception) {
+                if (signal.action != null) {
+                    runCatching { if (remote.exists(temporary)) remote.deleteFile(temporary) }
+                }
+                throw e
             }
             source.verify()
             check(remote.stat(temporary).size == source.length) { "远端临时文件大小不一致" }
             if (remote.exists(destination)) throw RemoteFileAlreadyExistsException(destination)
             updates.commit()
-            remote.rename(temporary, destination)
+            remote.moveFile(temporary, destination)
         }
     }
 
@@ -291,8 +254,7 @@ internal class TransferRunner(
             val temporary = task.remotePart
             if (remote.exists(destination)) throw RemoteFileAlreadyExistsException(destination)
             val exists = remote.exists(temporary)
-            check(!exists || task.abandonedRemotePart) { "远端临时文件名冲突" }
-            if (exists && task.restartRequired) remote.deleteFile(temporary)
+            if (exists && (task.checkpoint <= 0 || task.restartRequired)) remote.deleteFile(temporary)
             updates.persist { it.copy(abandonedRemotePart = true, restartRequired = false) }
             var written = task.checkpoint
             var savedAt = SystemClock.elapsedRealtime()
@@ -301,7 +263,7 @@ internal class TransferRunner(
                 val validationStart = maxOf(0L, task.checkpoint - SftpRemoteClient.VERIFY_WINDOW)
                 remote.writeUploadPart(
                     source.openAt(validationStart), validationStart, source.length,
-                    temporary, task.checkpoint, signal::check, limiter::before,
+                    temporary, task.checkpoint, signal::check, { limiter.before(it) },
                 ) { position ->
                     written = position
                     updates.progress(position, source.length)

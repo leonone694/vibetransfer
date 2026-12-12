@@ -162,7 +162,7 @@ internal class TransferSessions(
     }
 
     private companion object {
-        const val MAX_SFTP_SESSIONS = 8
+        const val MAX_SFTP_SESSIONS = 64
         const val IDLE_TIMEOUT_MILLIS = 60_000L
         const val IDLE_SCAN_SECONDS = 30L
     }

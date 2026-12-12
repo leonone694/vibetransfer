@@ -137,6 +137,36 @@ class RcloneRemote(
         ) { input -> read(input) }
     }
 
+    internal fun uploadFile(
+        path: String,
+        input: InputStream,
+        length: Long,
+        timeoutMillis: Int,
+        onInterrupt: ((() -> Unit)?) -> Unit = {},
+        onChunk: (Int, () -> Unit) -> Unit = { _, _ -> },
+        onProgress: (Long) -> Unit = {},
+    ) {
+        connect()
+        checkNotNull(control).uploadFile(
+            fs = root,
+            remote = relative(RemotePath.parent(path)),
+            fileName = RemotePath.name(path),
+            input = input,
+            length = length,
+            timeout = timeoutMillis,
+            onInterrupt = onInterrupt,
+            onChunk = onChunk,
+            onProgress = onProgress,
+        )
+    }
+
+    internal fun moveFile(from: String, to: String) {
+        rc("operations/movefile", params(
+            "srcFs" to root, "srcRemote" to relative(from),
+            "dstFs" to root, "dstRemote" to relative(to),
+        ))
+    }
+
     private fun rcPath(path: String): String {
         val parts = if (protocol == Protocol.SMB) RemotePath.segments(profile.smbPath(path))
             else RemotePath.segments(path)

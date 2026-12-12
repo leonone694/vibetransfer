@@ -27,7 +27,7 @@ enum class FileIconColor(val label: String, val light: Long, val dark: Long = li
 }
 
 data class AppSettings(
-    val parallelTasks: Int = 1,
+    val parallelTasks: Int = 16,
     val downloadKiBPerSecond: Int = 0,
     val uploadKiBPerSecond: Int = 0,
     val startOnEnqueue: Boolean = true,
@@ -46,7 +46,7 @@ class AppSettingsStore(context: Context) {
     private val preferences = context.getSharedPreferences("app-settings", Context.MODE_PRIVATE)
     private val _settings = MutableStateFlow(
         AppSettings(
-            parallelTasks = preferences.getInt("parallelTasks", 1).coerceIn(1, 64),
+            parallelTasks = initialParallelTasks(),
             downloadKiBPerSecond = preferences.getInt("downloadKiBPerSecond", 0).coerceIn(0, MAX_RATE),
             uploadKiBPerSecond = preferences.getInt("uploadKiBPerSecond", 0).coerceIn(0, MAX_RATE),
             startOnEnqueue = preferences.getBoolean("startOnEnqueue", true),
@@ -71,6 +71,7 @@ class AppSettingsStore(context: Context) {
         val updated = transform(current)
         preferences.edit().apply {
             putInt("parallelTasks", updated.parallelTasks)
+            putBoolean("parallelTasksMigrated", true)
             putInt("downloadKiBPerSecond", updated.downloadKiBPerSecond)
             putInt("uploadKiBPerSecond", updated.uploadKiBPerSecond)
             putBoolean("startOnEnqueue", updated.startOnEnqueue)
@@ -85,6 +86,22 @@ class AppSettingsStore(context: Context) {
             putString("theme", updated.theme.name)
         }.apply()
         _settings.value = updated
+    }
+
+    /**
+     * Older releases defaulted to one transfer at a time. That made a directory of
+     * thousands of small files look stalled, so bump that old default once without
+     * touching a value the user has deliberately chosen since.
+     */
+    private fun initialParallelTasks(): Int {
+        val stored = preferences.getInt("parallelTasks", 16).coerceIn(1, 64)
+        if (preferences.getBoolean("parallelTasksMigrated", false)) return stored
+        val migrated = if (stored == 1) 16 else stored
+        preferences.edit()
+            .putInt("parallelTasks", migrated)
+            .putBoolean("parallelTasksMigrated", true)
+            .apply()
+        return migrated
     }
 
     private fun readColor(key: String, fallback: FileIconColor): FileIconColor {

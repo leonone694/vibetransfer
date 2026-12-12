@@ -21,6 +21,9 @@ class ServerProfileRepository(
     private val file: File,
     private val cipher: SecretCipher,
 ) {
+    @Volatile
+    var revision: Long = 0
+        private set
 
     /** Every stored profile. A missing or unreadable store yields an empty list. */
     @Synchronized
@@ -46,11 +49,13 @@ class ServerProfileRepository(
         val index = current.indexOfFirst { it.id == profile.id }
         if (index >= 0) current[index] = profile else current.add(profile)
         writeAll(current)
+        revision++
     }
 
     @Synchronized
     fun delete(id: String) {
         writeAll(load().filterNot { it.id == id })
+        revision++
     }
 
     private fun writeAll(profiles: List<ServerProfile>) {

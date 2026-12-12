@@ -10,7 +10,7 @@ internal class TransferRateLimit(
     private val bytesPerSecond = limitKiB.coerceAtLeast(0) * 1024L
     private var next = 0L
 
-    fun before(bytes: Int) {
+    fun before(bytes: Int, onWait: () -> Unit = {}) {
         if (bytesPerSecond == 0L || bytes <= 0) return
         val now = System.nanoTime()
         val duration = bytes * 1_000_000_000L / bytesPerSecond
@@ -19,6 +19,7 @@ internal class TransferRateLimit(
             signal.check()
             val remaining = next - System.nanoTime()
             if (remaining <= 0) return
+            onWait()
             TimeUnit.NANOSECONDS.sleep(minOf(remaining, 100_000_000))
         }
     }

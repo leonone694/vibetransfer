@@ -62,28 +62,30 @@ internal class UploadSource(
     }
 
     fun verify() {
-        val currentLength = query(uri).first ?: descriptorLength(uri)
+        val (reportedLength, currentModified) = query(uri)
+        val currentLength = reportedLength ?: descriptorLength(uri)
         if (currentLength != length) {
             throw RestartRequired("源文件大小已变化，请从头重试")
         }
-        val currentModified = query(uri).second
         if (modified != null && currentModified != null && currentModified != modified) {
             throw RestartRequired("源文件已修改，请从头重试")
         }
     }
 
     private fun query(target: Uri): Pair<Long?, Long?> {
-        val size = queryColumn(target, OpenableColumns.SIZE) { it.getLong(0) }?.takeIf { it >= 0 }
-        val modified = queryColumn(target, DocumentsContract.Document.COLUMN_LAST_MODIFIED) { it.getLong(0) }
-        return size to modified
-    }
-
-    private fun queryColumn(target: Uri, column: String, read: (android.database.Cursor) -> Long): Long? =
-        runCatching {
-            resolver.query(target, arrayOf(column), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst() && !cursor.isNull(0)) read(cursor) else null
+        return runCatching {
+            resolver.query(
+                target,
+                arrayOf(OpenableColumns.SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                null, null, null,
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val size = if (cursor.isNull(0)) null else cursor.getLong(0).takeIf { it >= 0 }
+                val modified = if (cursor.isNull(1)) null else cursor.getLong(1)
+                size to modified
             }
-        }.getOrNull()
+        }.getOrNull() ?: (null to null)
+    }
 
     private fun descriptorLength(target: Uri): Long? =
         runCatching {

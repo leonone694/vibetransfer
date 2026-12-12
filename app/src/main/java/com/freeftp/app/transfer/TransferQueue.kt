@@ -18,6 +18,9 @@ import com.freeftp.core.store.ServerProfileRepository
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,6 +46,11 @@ class TransferQueue(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val actions = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val lock = Any()
+    private val writerLock = ReentrantLock()
+    private val writerReady = writerLock.newCondition()
+    private val writer = Executors.newSingleThreadExecutor { work ->
+        Thread(work, "transfer-queue-writer").apply { isDaemon = true }
+    }
 
     private val restored = restore()
     private val _tasks = MutableStateFlow(restored.first)
@@ -51,6 +59,14 @@ class TransferQueue(
     val isPaused = _isPaused.asStateFlow()
 
     private val running = mutableMapOf<String, RunningTask>()
+    private var cachedSitesRevision = -1L
+    private var cachedSites = emptyMap<String, ServerProfile>()
+    private var queuedWrite: QueuedWrite? = null
+    private var writeVersion = 0L
+    private var persistedVersion = 0L
+    private var writeFailure: Throwable? = null
+    private var writerActive = false
+    private var flushRequested = false
 
     init {
         File(context.filesDir, "transfer-work").deleteRecursively()
@@ -59,6 +75,10 @@ class TransferQueue(
     private data class RunningTask(val remoteTarget: RemoteTarget?, val signal: TransferControl)
 
     private data class RemoteTarget(val service: String, val host: String, val port: Int, val path: String)
+
+    private data class QueuedWrite(val version: Long, val tasks: List<TransferTask>, val paused: Boolean)
+
+    private enum class Persistence { NONE, ASYNC, SYNC }
 
     fun download(profile: ServerProfile, files: List<Pair<String, String>>) {
         val destination = when (val current = downloads.current) {
@@ -272,7 +292,7 @@ class TransferQueue(
         if (_isPaused.value || slots <= 0) return
         val candidates = _tasks.value.filter { it.state == TransferState.QUEUED }
         if (candidates.isEmpty()) return
-        val sites = profiles.load().associateBy { it.id }
+        val sites = cachedSitesLocked()
         val occupied = running.values.mapNotNull { it.remoteTarget }.toMutableSet()
         for (next in candidates) {
             val site = sites[next.profileId]
@@ -293,7 +313,7 @@ class TransferQueue(
             }
             if (target != null && target in occupied) continue
             val signal = TransferControl()
-            put(next.copy(state = TransferState.RUNNING))
+            put(next.copy(state = TransferState.RUNNING), Persistence.ASYNC)
             running[next.id] = RunningTask(target, signal)
             if (target != null) occupied.add(target)
             val limit = if (next.engine == TransferEngine.RCLONE_DOWNLOAD) {
@@ -312,8 +332,10 @@ class TransferQueue(
             private var lastTime = SystemClock.elapsedRealtime()
             private var lastBytes = task.transferred
 
-            override fun persist(transform: (TransferTask) -> TransferTask) = synchronized(lock) {
-                put(transform(current(id)))
+            override fun persist(transform: (TransferTask) -> TransferTask) {
+                synchronized(lock) {
+                    put(transform(current(id)), Persistence.ASYNC)
+                }
             }
 
             override fun progress(bytes: Long, total: Long) {
@@ -321,14 +343,16 @@ class TransferQueue(
                 val elapsed = now - lastTime
                 if (elapsed < 350) return
                 val speed = ((bytes - lastBytes).coerceAtLeast(0) * 1_000) / elapsed
-                synchronized(lock) { put(current(id).copy(transferred = bytes, total = total, speed = speed), durable = false) }
+                synchronized(lock) { put(current(id).copy(transferred = bytes, total = total, speed = speed), Persistence.NONE) }
                 lastTime = now
                 lastBytes = bytes
             }
 
-            override fun commit() = synchronized(lock) {
-                signal.check()
-                put(current(id).copy(state = TransferState.SAVING, committing = true, speed = 0))
+            override fun commit() {
+                synchronized(lock) {
+                    signal.check()
+                    put(current(id).copy(state = TransferState.SAVING, committing = true, speed = 0), Persistence.ASYNC)
+                }
             }
         }
         try {
@@ -342,7 +366,7 @@ class TransferQueue(
                     outputUri = output, outputPending = false, committing = false,
                     abandonedRemotePart = false, speed = 0,
                 )
-                put(completed)
+                put(completed, Persistence.ASYNC)
                 discardLocal(completed)
             }
         } catch (e: Exception) {
@@ -373,7 +397,7 @@ class TransferQueue(
                         }
                     }, paused = true)
                 } else {
-                    put(updated)
+                    put(updated, Persistence.ASYNC)
                 }
                 if (state == TransferState.CANCELLED) discardLocal(row)
             }
@@ -387,12 +411,84 @@ class TransferQueue(
 
     private fun current(id: String) = _tasks.value.first { it.id == id }
 
-    private fun put(task: TransferTask, durable: Boolean = true) {
+    private fun put(task: TransferTask, persistence: Persistence = Persistence.SYNC): Long? {
         val tasks = _tasks.value.map { if (it.id == task.id) task else it }
-        if (durable) save(tasks) else _tasks.value = tasks
+        _tasks.value = tasks
+        if (persistence == Persistence.NONE) return null
+        val version = queueWrite(tasks, _isPaused.value, flush = persistence == Persistence.SYNC)
+        if (persistence == Persistence.SYNC) awaitWrite(version)
+        return version
     }
 
-    private fun save(tasks: List<TransferTask>, paused: Boolean = _isPaused.value) {
+    private fun save(tasks: List<TransferTask>, paused: Boolean = _isPaused.value): Long {
+        _tasks.value = tasks
+        _isPaused.value = paused
+        val version = queueWrite(tasks, paused, flush = true)
+        awaitWrite(version)
+        return version
+    }
+
+    private fun queueWrite(tasks: List<TransferTask>, paused: Boolean, flush: Boolean): Long = writerLock.withLock {
+        val version = ++writeVersion
+        queuedWrite = QueuedWrite(version, tasks, paused)
+        if (flush) flushRequested = true
+        if (!writerActive) {
+            writerActive = true
+            writer.execute(::drainWrites)
+        }
+        writerReady.signalAll()
+        version
+    }
+
+    private fun awaitWrite(version: Long) = writerLock.withLock {
+        while (persistedVersion < version) writerReady.await()
+        writeFailure?.let { throw java.io.IOException("无法保存传输队列", it) }
+    }
+
+    private fun drainWrites() {
+        while (true) {
+            val next = writerLock.withLock {
+                if (queuedWrite == null) {
+                    writerActive = false
+                    flushRequested = false
+                    writerReady.signalAll()
+                    return
+                }
+                val deadline = System.nanoTime() + 500_000_000L
+                while (!flushRequested) {
+                    val remaining = deadline - System.nanoTime()
+                    if (remaining <= 0) break
+                    writerReady.awaitNanos(remaining)
+                }
+                val pending = queuedWrite
+                if (pending == null) {
+                    writerActive = false
+                    writerReady.signalAll()
+                    return
+                }
+                flushRequested = false
+                queuedWrite = null
+                pending
+            }
+            try {
+                writeSnapshot(next.tasks, next.paused)
+                writerLock.withLock {
+                    persistedVersion = next.version
+                    writeFailure = null
+                    writerReady.signalAll()
+                }
+            } catch (error: Throwable) {
+                writerLock.withLock {
+                    persistedVersion = next.version
+                    writeFailure = error
+                    writerReady.signalAll()
+                }
+                android.util.Log.e("Vibetransfer", "Could not save the transfer queue", error)
+            }
+        }
+    }
+
+    private fun writeSnapshot(tasks: List<TransferTask>, paused: Boolean) {
         val contents = JSONObject().put("paused", paused).put("tasks", JSONArray(tasks.map { it.toJson() }))
         val output = file.startWrite()
         try {
@@ -402,8 +498,14 @@ class TransferQueue(
             file.failWrite(output)
             throw e
         }
-        _tasks.value = tasks
-        _isPaused.value = paused
+    }
+
+    private fun cachedSitesLocked(): Map<String, ServerProfile> {
+        if (cachedSitesRevision != profiles.revision) {
+            cachedSites = profiles.load().associateBy { it.id }
+            cachedSitesRevision = profiles.revision
+        }
+        return cachedSites
     }
 
     private fun restore(): Pair<List<TransferTask>, Boolean> {
