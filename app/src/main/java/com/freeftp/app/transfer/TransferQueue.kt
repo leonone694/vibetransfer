@@ -70,6 +70,14 @@ class TransferQueue(
     }
 
     fun upload(profile: ServerProfile, uri: Uri, remotePath: String) {
+        enqueueUploads(profile, uri, listOf(remotePath to uri), false)
+    }
+
+    fun uploadFolder(profile: ServerProfile, folder: FolderUpload) {
+        if (folder.files.isNotEmpty()) enqueueUploads(profile, folder.tree, folder.files, true)
+    }
+
+    private fun enqueueUploads(profile: ServerProfile, uri: Uri, files: List<Pair<String, Uri>>, tree: Boolean) {
         val engine = if (profile.protocol == Protocol.SFTP && profile.resumableSftpUploads) {
             TransferEngine.SSHJ_UPLOAD
         } else {
@@ -78,7 +86,10 @@ class TransferQueue(
         modify {
             val grant = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
             context.contentResolver.takePersistableUriPermission(uri, grant)
-            save(_tasks.value + task(profile, remotePath, uri.toString(), engine))
+            val shared = if (tree) uri.toString() else null
+            save(_tasks.value + files.map { (path, source) ->
+                task(profile, path, source.toString(), engine).copy(treeUri = shared)
+            })
         }
     }
 
@@ -130,6 +141,20 @@ class TransferQueue(
     }
 
     fun cancel(id: String) = modify(start = false) { interrupt(id, TransferControl.Action.CANCEL) }
+
+    fun cancelAll() = modify(start = false) {
+        val pending = _tasks.value.filter { it.state.canCancel }
+        val stopped = pending.filterNot { it.id in running }
+        save(_tasks.value.map {
+            when {
+                !it.state.canCancel -> it
+                it.id in running -> it.copy(state = TransferState.STOPPING)
+                else -> it.copy(state = TransferState.CANCELLED, speed = 0)
+            }
+        })
+        pending.forEach { running[it.id]?.signal?.request(TransferControl.Action.CANCEL) }
+        stopped.forEach(::discardLocal)
+    }
 
     private fun interrupt(id: String, action: TransferControl.Action) {
         val task = _tasks.value.firstOrNull { it.id == id } ?: return
@@ -185,11 +210,15 @@ class TransferQueue(
 
     private fun discardLocal(task: TransferTask) {
         File(work, task.id).delete()
-        val others = _tasks.value.any { it.id != task.id && it.localPath == task.localPath && !it.state.isTerminal }
+        val grantUri = task.treeUri ?: task.localPath
+        val others = _tasks.value.any {
+            it.id != task.id && (it.treeUri ?: it.localPath) == grantUri &&
+                (!it.state.isTerminal || it.state == TransferState.FAILED)
+        }
         if (task.engine != TransferEngine.RCLONE_DOWNLOAD && !others) {
             runCatching {
                 context.contentResolver.releasePersistableUriPermission(
-                    Uri.parse(task.localPath), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    Uri.parse(grantUri), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
         }

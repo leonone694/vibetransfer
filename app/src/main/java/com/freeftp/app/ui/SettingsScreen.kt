@@ -94,9 +94,11 @@ fun SettingsScreen(
                 store.update { it.copy(networkProxy = endpoint) }
             }
             SettingSection("传输与队列")
-            ChoiceSetting("同时传输的任务数", settings.parallelTasks, (1..4).toList(), { "$it 项" }) { value ->
-                store.update { it.copy(parallelTasks = value) }
-            }
+            NumberSetting(
+                "同时传输的任务数", settings.parallelTasks, 1..64, "项",
+                "并发越高，内存和网络占用越大。",
+                { value -> store.update { it.copy(parallelTasks = value) } }, zeroMeansUnlimited = false,
+            )
             NumberSetting(
                 "下载限速", settings.downloadKiBPerSecond, 0..AppSettingsStore.MAX_RATE, "KiB/s",
                 "每个下载任务的上限，下次开始或继续时生效。",

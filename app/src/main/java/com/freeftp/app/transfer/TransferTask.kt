@@ -9,6 +9,7 @@ enum class TransferState {
 
     val isActive get() = this == QUEUED || this == RUNNING || this == STOPPING || this == SAVING
     val isTerminal get() = this == COMPLETED || this == FAILED || this == CANCELLED
+    val canCancel get() = !isTerminal && this != SAVING
 }
 
 enum class TransferEngine { RCLONE_DOWNLOAD, RCLONE_UPLOAD, SSHJ_UPLOAD }

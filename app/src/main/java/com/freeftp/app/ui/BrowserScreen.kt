@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.DriveFolderUpload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -104,6 +105,9 @@ fun BrowserScreen(
     var showActions by remember { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
 
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let { viewModel.chooseFolder(context, it) }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { viewModel.upload(context, it) }
     }
@@ -268,6 +272,15 @@ fun BrowserScreen(
                         modifier = Modifier.testTag("action-upload"),
                     )
                     DropdownMenuItem(
+                        text = { Text("上传文件夹") },
+                        leadingIcon = { Icon(Icons.Filled.DriveFolderUpload, null) },
+                        onClick = {
+                            showActions = false
+                            folderPicker.launch(null)
+                        },
+                        modifier = Modifier.testTag("action-upload-folder"),
+                    )
+                    DropdownMenuItem(
                         text = { Text("新建文件夹") },
                         leadingIcon = { Icon(Icons.Filled.CreateNewFolder, contentDescription = null) },
                         onClick = {
@@ -356,6 +369,15 @@ fun BrowserScreen(
         )
     }
 
+    state.folderUpload?.let { plan ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissFolder,
+            title = { Text("上传文件夹？") },
+            text = { Text("${plan.files.size} 个文件 · ${plan.directories.size} 个目录\n\n${state.serverName}\n${plan.directories.first()}\n\n同名文件不会覆盖。") },
+            confirmButton = { TextButton(onClick = viewModel::confirmFolder) { Text("上传") } },
+            dismissButton = { TextButton(onClick = viewModel::dismissFolder) { Text("取消") } },
+        )
+    }
     state.pendingBulk?.let { pending -> BulkConfirmDialog(pending, viewModel) }
 
     state.error?.let { message ->

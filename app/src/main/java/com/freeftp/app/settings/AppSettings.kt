@@ -46,7 +46,7 @@ class AppSettingsStore(context: Context) {
     private val preferences = context.getSharedPreferences("app-settings", Context.MODE_PRIVATE)
     private val _settings = MutableStateFlow(
         AppSettings(
-            parallelTasks = preferences.getInt("parallelTasks", 1).coerceIn(1, 4),
+            parallelTasks = preferences.getInt("parallelTasks", 1).coerceIn(1, 64),
             downloadKiBPerSecond = preferences.getInt("downloadKiBPerSecond", 0).coerceIn(0, MAX_RATE),
             uploadKiBPerSecond = preferences.getInt("uploadKiBPerSecond", 0).coerceIn(0, MAX_RATE),
             startOnEnqueue = preferences.getBoolean("startOnEnqueue", true),

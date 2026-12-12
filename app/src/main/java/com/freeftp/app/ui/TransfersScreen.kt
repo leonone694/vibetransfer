@@ -55,6 +55,8 @@ fun TransfersScreen(
     val paused by manager.isPaused.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf(false) }
     var clearFailures by remember { mutableStateOf(false) }
+    var cancelAll by remember { mutableStateOf(false) }
+    val cancellable = transfers.count { it.state.canCancel }
     val stopping = transfers.any { it.state == TransferState.STOPPING }
     val canResume = transfers.any { it.state == TransferState.PAUSED }
     val canPause = transfers.any { it.state == TransferState.RUNNING || it.state == TransferState.QUEUED }
@@ -105,6 +107,11 @@ fun TransfersScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (cancellable > 0) item {
+                    TextButton(onClick = { cancelAll = true }, modifier = Modifier.testTag("queue-cancel-all")) {
+                        Text("取消全部", color = MaterialTheme.colorScheme.error)
+                    }
+                }
                 if (paused && transfers.any { it.state == TransferState.RUNNING && !it.resumable }) {
                     item { Text("队列已暂停。不支持续传的上传将继续至完成。") }
                 }
@@ -115,6 +122,17 @@ fun TransfersScreen(
         }
     }
 
+    if (cancelAll) AlertDialog(
+        onDismissRequest = { cancelAll = false },
+        title = { Text("取消全部 $cancellable 项传输？") },
+        text = { Text("包括排队、暂停和已停止的任务。取消后无法继续原进度。正在保存的文件和历史记录会保留。") },
+        confirmButton = {
+            TextButton(onClick = { cancelAll = false; manager.cancelAll() }, enabled = cancellable > 0) {
+                Text("取消全部", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = { cancelAll = false }) { Text("返回") } },
+    )
     if (clearFailures) AlertDialog(
         onDismissRequest = { clearFailures = false },
         title = { Text("清理失败与取消记录？") },

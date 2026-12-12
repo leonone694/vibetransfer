@@ -2,6 +2,9 @@ package com.freeftp.app.ui
 
 import android.content.Context
 import android.net.Uri
+import com.freeftp.app.transfer.FolderUpload
+import com.freeftp.app.transfer.scanFolder
+import kotlinx.coroutines.ensureActive
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -52,6 +55,7 @@ data class BrowserState(
     /** Remote paths of the selected entries; non-empty means selection mode is on. */
     val selected: Set<String> = emptySet(),
     val pendingBulk: PendingBulkAction? = null,
+    val folderUpload: FolderUpload? = null,
 ) {
     val showingShares get() = browsesSmbShares && path == RemotePath.ROOT
     val selectionMode: Boolean get() = selected.isNotEmpty()
@@ -308,6 +312,52 @@ class BrowserViewModel(private val container: AppContainer) : ViewModel() {
         val profile = profile ?: return
         transfers.download(profile, listOf(entry.path to entry.name))
         _state.value = _state.value.copy(notice = "已添加 ${entry.name} 到传输队列")
+    }
+
+    fun chooseFolder(context: Context, uri: Uri) {
+        val folder = state.value.path
+        val resolver = context.contentResolver
+        folderOperation("正在扫描文件夹…") {
+            val plan = withContext(Dispatchers.IO) { scanFolder(resolver, uri, folder) }
+            _state.value = state.value.copy(folderUpload = plan)
+        }
+    }
+
+    fun dismissFolder() {
+        _state.value = state.value.copy(folderUpload = null)
+    }
+
+    fun confirmFolder() {
+        val plan = state.value.folderUpload ?: return
+        val site = profile ?: return
+        dismissFolder()
+        folderOperation("正在创建远端目录…") {
+            withContext(Dispatchers.IO) {
+                container.session.withClient(connectionId) { client ->
+                    for (path in plan.directories) {
+                        ensureActive()
+                        client.makeDirectories(path)
+                    }
+                }
+            }
+            transfers.uploadFolder(site, plan)
+            refresh()
+        }
+    }
+
+    private fun folderOperation(message: String, action: suspend () -> Unit) {
+        viewModelScope.launch {
+            _state.value = state.value.copy(busyMessage = message, error = null)
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.value = state.value.copy(error = e.message ?: "文件夹读取或创建失败")
+            } finally {
+                _state.value = state.value.copy(busyMessage = null)
+            }
+        }
     }
 
     fun upload(context: Context, uri: Uri) {
