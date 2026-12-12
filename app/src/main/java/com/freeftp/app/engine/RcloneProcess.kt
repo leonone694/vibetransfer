@@ -53,7 +53,7 @@ class RcloneProcess(context: Context, private val hostKeys: SshHostKeys, private
 
     internal fun cloudEnvironment(key: String) = mapOf("VIBE_CONFIG_KEY" to key)
 
-    fun control(environment: Map<String, String>, serveFiles: Boolean = false): RcloneControl {
+    fun control(environment: Map<String, String>, serveFiles: Boolean = false, attempt: com.freeftp.app.ConnectionAttempt? = null): RcloneControl {
         val username = UUID.randomUUID().toString()
         val password = UUID.randomUUID().toString()
         val child = start(
@@ -62,6 +62,7 @@ class RcloneProcess(context: Context, private val hostKeys: SshHostKeys, private
                 if (serveFiles) listOf("--rc-serve") else emptyList(),
         )
         try {
+            attempt?.watch { child.process.destroy() }
             val port = child.controlPort()
             val auth = Base64.getEncoder().encodeToString("$username:$password".toByteArray())
             return RcloneControl(child, port, auth).also { it.call("core/version") }

@@ -20,7 +20,7 @@ class SshHostKeys(context: Context) : HostKeyStore {
             ?.substringAfter(' ') ?: error("请先在站点页确认 SSH 主机指纹")
 
     @Synchronized
-    fun confirm(profile: ServerProfile, acceptedFingerprint: String?, proxy: String) {
+    fun confirm(profile: ServerProfile, acceptedFingerprint: String?, proxy: String, request: com.freeftp.app.ConnectionAttempt) {
         val known = fingerprintFor(profile.host, profile.port)
         if (known != null && acceptedFingerprint == null) return
 
@@ -51,6 +51,7 @@ class SshHostKeys(context: Context) : HostKeyStore {
                 }
             })
             try {
+                request.watch { client.socket?.close() }
                 client.connect(profile.host, profile.port)
             } catch (e: Exception) {
                 throw (failure ?: e)

@@ -191,16 +191,20 @@ fun ServerConnectionDialogs(viewModel: ServerListViewModel, onConnected: () -> U
     val state by viewModel.state.collectAsStateWithLifecycle()
     if (state.connecting) {
         AlertDialog(
-            onDismissRequest = {},
+            onDismissRequest = viewModel::cancelConnection,
             title = { Text("正在连接服务器") },
             text = {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(Modifier.testTag("connecting"))
                 }
             },
-            confirmButton = {},
+            confirmButton = {
+                TextButton(onClick = viewModel::cancelConnection, modifier = Modifier.testTag("cancel-connection")) {
+                    Text("取消")
+                }
+            },
             properties = androidx.compose.ui.window.DialogProperties(
-                dismissOnBackPress = false,
+                dismissOnBackPress = true,
                 dismissOnClickOutside = false,
             ),
         )

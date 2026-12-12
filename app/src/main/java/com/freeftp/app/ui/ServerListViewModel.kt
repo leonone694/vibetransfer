@@ -72,13 +72,29 @@ class ServerListViewModel(private val container: AppContainer) : ViewModel() {
         _state.value = _state.value.copy(error = null)
     }
 
+    private var pending: com.freeftp.app.ConnectionAttempt? = null
+
+    fun cancelConnection() {
+        if (pending?.cancel() != true) return
+        pending = null
+        _state.value = _state.value.copy(connecting = false)
+    }
+
+    override fun onCleared() {
+        pending?.cancel()
+    }
+
     private fun attempt(profile: ServerProfile, acceptedFingerprint: String?, onConnected: () -> Unit) {
         if (_state.value.connecting) return
+        val request = com.freeftp.app.ConnectionAttempt()
+        pending = request
         _state.value = _state.value.copy(connecting = true, error = null)
         viewModelScope.launch {
             val outcome = runCatching {
-                withContext(Dispatchers.IO) { container.session.connect(profile, acceptedFingerprint) }
+                withContext(Dispatchers.IO) { container.session.connect(profile, acceptedFingerprint, request) }
             }
+            if (pending !== request) return@launch
+            pending = null
             _state.value = _state.value.copy(connecting = false)
             outcome
                 .onSuccess { onConnected() }

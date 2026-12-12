@@ -21,6 +21,7 @@ class RcloneRemote(
     val profile: ServerProfile,
     private val engine: RcloneProcess,
     private val uploadLimitKiB: Int = 0,
+    private var attempt: com.freeftp.app.ConnectionAttempt? = null,
 ) : RemoteClient {
     private val environment by lazy { engine.remoteEnvironment(profile) }
     private var control: RcloneControl? = null
@@ -38,7 +39,8 @@ class RcloneRemote(
         if (control == null) {
             val rcEnvironment = if (uploadLimitKiB > 0) environment + ("RCLONE_BWLIMIT" to "${uploadLimitKiB}k")
                 else environment
-            control = engine.control(rcEnvironment)
+            control = engine.control(rcEnvironment, attempt = attempt)
+            attempt = null
         }
     }
 
