@@ -1,44 +1,313 @@
-# Vibetransfer Android
+# Vibetransfer
 
-Vibetransfer 是一个 Android 文件传输客户端。可以保存 SFTP、FTP、FTPS、WebDAV 和 SMB 站点，浏览和管理远端文件，从系统文件选择器上传文件，以及下载到手机。
+Vibetransfer 是一个 Android 文件传输客户端，当前版本为 **0.9.5**。它把 SFTP、FTP、FTPS、WebDAV、SMB 和多种云存储放在同一个界面里管理，支持浏览远端文件、上传文件和文件夹、下载、暂停、续传以及可持久化的传输队列。
 
-## 安装和使用
+项目不依赖自建服务端。文件传输由设备内置的 rclone 引擎完成；SFTP 可续传上传由 SSHJ 直接连接服务器；应用只负责界面、站点管理、队列和 Android 存储适配。站点凭据在本地加密保存，不需要额外部署后端。
 
-- 安装项目根目录 `dist/Vibetransfer-0.9.5-standard.apk`（网盘后端用 `-full.apk`）。需要 Android 8.0 或更新版本，支持 `arm64-v8a` 与 `x86_64`。应用 ID 为 `app.vibetransfer.android`，可和 FreeFTP 并排安装。
-- 左上角菜单可打开导航侧边栏，直接返回主界面、切换已保存服务器，或进入传输队列和设置。系统返回键在文件浏览页逐级返回上级目录。
-- 在站点页添加服务器。第一次连接 SFTP 时，请将界面上的 SHA-256 主机指纹和服务器提供的指纹核对。
-- WebDAV 填写完整的 HTTP 或 HTTPS 地址，包含服务路径。Nextcloud 选择相应的服务器类型，可使用应用密码。下载续传需要服务器支持 HTTP Range。
-- SMB 填写主机、端口（默认 445）、账号和密码。共享名称和域可选。共享留空且起始目录为 `/` 时列出主机共享，也可填写起始目录 `/Public/reports`。服务器禁止列举共享时可指定共享直连。例如 `smb://nas/Public/reports` 填主机 `nas`、共享 `Public`、起始目录 `/reports`。支持 SMB 2/3 用户名密码认证。
-- WebDAV 和 SMB 都通过 rclone 浏览和传输，上传停止后从头重试。
-- 进入站点后，从文件的操作菜单下载，或者点右下角的文件操作按钮上传。上传直接从系统文件选择器读取源文件并流式写入远端，不复制到应用临时目录。默认下载位置为 `Download/Vibetransfer`。可以在设置中选择其他目录。
-- 站点页和文件浏览页都能打开传输队列。下载可暂停并在重开应用后继续。普通 rclone 上传可以停止并从头重试。
-- 直连 OpenSSH 等支持对已有文件偏移写入的 SFTP 服务器时，可以为站点启用 **SFTP 上传续传**。若站点为 `rclone serve sftp --vfs-cache-mode off`，使用默认的普通上传。
-- 失败任务显示错误，可以逐项移除，也可以在队列菜单批量清理。清理失败记录会释放这些任务的本地临时文件。若上传错误留下远端临时文件，失败详情会显示它的路径。
+## 安装包
 
-## 调整传输
+发行包位于 [`dist/`](dist) 目录，文件名包含版本和引擎类型：
 
-- **设置 → 传输与队列**可设 1–64 个并发任务，默认 16 个，每任务独立的下载及上传限速、自动开始、失败时暂停排队、屏幕常亮和系统通知。限速填 0 表示不限速，下次开始或继续时生效。多任务并发会叠加各任务的带宽；大量小文件建议用 16–32 个并发。
-- **文件浏览页**的工具栏可按名称、修改时间或大小升降序排列，切换列表／网格，以及显示或隐藏点号文件。目录始终排在文件前面。浏览选项会记住。
-- **设置 → 外观**可分别设置文件夹和文件图标颜色，或切换主题。默认是黄色文件夹、带描边的白色通用文件图标。图片、视频、音频、PDF、压缩包和常见文档会按 MIME 或后缀显示不同图标。
-- **编辑站点 → 高级选项**可调整连接超时、传输超时和 rclone 底层尝试次数。SFTP 还可以调分块大小、单文件在途请求数、并发读取、并发写入、FSTAT、符号链接，以及 SSHJ 写入窗口。FTP/FTPS 可调整 EPSV 和 MLSD。
-- `rclone serve sftp --vfs-cache-mode off` 使用默认的 32 KiB 分块并关闭并发写入。调整只影响后续执行。已保存的站点和任务可以随 APK 覆盖升级保留。
+| 安装包 | 云存储范围 | 说明 |
+| --- | --- | --- |
+| `Vibetransfer-0.9.5-standard.apk` | Google Drive、OneDrive、Dropbox、MEGA、Amazon S3 及 S3 兼容存储 | 体积较小，适合只使用常见网盘的用户 |
+| `Vibetransfer-0.9.5-full.apk` | rclone `backend/all` 中提供的其余云存储后端 | 云盘种类最全，APK 体积也更大 |
 
+两个包都包含 SFTP、FTP、FTPS、WebDAV、SMB，以及相同的站点、浏览、队列和续传功能。它们使用同一个应用 ID `app.vibetransfer.android`，因此 standard 与 full 会互相覆盖安装；与 FreeFTP 可以并排安装。
+
+- 系统要求：Android 8.0（API 26）或更新版本。
+- 原生架构：`arm64-v8a` 和 `x86_64`。
+- 内置引擎：rclone `v1.76.1`，SSHJ `0.40.0`。
+
+如果从命令行校验下载的 APK，可使用 `sha256sum`；GitHub Release 也会为每个 APK 提供对应的 `.sha256` 文件。
+
+## 功能一览
+
+- 多协议站点：SFTP、FTP、FTPS explicit/implicit、WebDAV、SMB。
+- 云存储向导：standard 或 full 引擎决定可用后端，添加站点时按 rclone 提供的字段逐步配置。
+- 远端文件管理：目录浏览、新建文件夹、重命名、删除、多选、下载。
+- 上传：单文件、文件夹、流式读取原文件、不复制整份文件到应用临时目录。
+- 下载续传：应用重启后仍可从本地断点继续，校验断点附近数据而没有回读整个远端文件。
+- SFTP 上传续传：使用 SSHJ，可暂停并保存断点，继续时只校验断点前最后 64 KiB。
+- 传输队列：1–64 路并发、任务持久化、暂停队列、取消全部、失败暂停、历史清理。
+- 站点分组：自定义分组、长按拖拽排序、拖入分组、“全部服务器”始终置顶。
+- 网络代理：全局 SOCKS5 代理，站点可跟随全局、直连或单独设置。
+- 通知栏：显示当前批次总百分比、实时上下行速率、进行中和等待数量，不使用无意义的转圈进度。
+- 会话复用：每个站点复用常驻 rclone RCD；SFTP 复用 SSH 连接池，避免每个文件重新握手。
+
+## 支持的连接类型
+
+| 类型 | 主要能力 | 注意事项 |
+| --- | --- | --- |
+| SFTP | 密码、OpenSSH/PEM/PuTTY 私钥、私钥口令、可选密码回退；可选上传续传 | 首次连接必须核对 SHA-256 主机指纹；上传续传要求服务器支持偏移写入 |
+| FTP | 匿名或用户名密码、被动模式、UTF-8、EPSV/MLSD 兼容开关 | FTP 不加密，仅适合可信网络 |
+| FTPS explicit | `AUTH TLS` 显式加密 | 可单独允许自签名或不受信任的证书 |
+| FTPS implicit | 从连接开始即使用 TLS | 默认端口 990 |
+| WebDAV | 通用 WebDAV、Nextcloud、ownCloud、ownCloud Infinite Scale、rclone WebDAV | 必须填写带协议和路径的完整 HTTP/HTTPS 地址；续传依赖服务器支持 Range |
+| SMB | SMB 2/3、用户名密码、可选域；共享名可以留空 | 留空且起始目录为 `/` 时先列出主机共享；服务器禁止枚举共享时必须填写共享名 |
+| 云存储 | 由内置 rclone 提供，按服务商动态生成配置步骤 | Google Drive 必须使用用户自己的 OAuth Client ID 和 Client Secret |
+
+### SMB 共享
+
+共享名称不是必填项。添加 SMB 站点时：
+
+- 共享名留空、起始目录为 `/`：连接主机并列出可访问的共享，再把共享当作目录进入。
+- 共享名留空、服务器不允许枚举共享：填写共享名后直连，例如主机 `nas`、共享 `Public`、起始目录 `/reports`。
+- 填写共享名：直接以该共享为根，不会先请求共享列表。
+- 域为可选项，适用于需要域认证的 SMB 服务器。
+
+### WebDAV
+
+WebDAV 地址要包含完整路径，例如 `https://cloud.example.com/remote.php/dav/files/user/`。Nextcloud 等功能可直接在“服务类型”中选择对应厂商，以获得更合适的兼容设置。下载续传需要服务器对 HTTP Range 请求返回有效响应；不支持 Range 时会提示从头重试。
+
+## 云存储
+
+添加站点时选择“云存储”，应用会从当前引擎读取可用的 rclone 后端，并提供搜索和按服务商生成的配置向导。配置字段、是否使用 OAuth、需要哪些令牌或密钥，都由对应后端决定，不需要为每个网盘单独维护一套前端实现。
+
+### Google Drive
+
+Google Drive 不使用 rclone 自带的公共 OAuth Client ID，只接受用户自己的 **Desktop OAuth Client ID** 和 **Client Secret**，两项均为必填。配置时：
+
+1. 在 Google Cloud Console 创建桌面应用 OAuth 凭据。
+2. 把 Client ID 和 Client Secret 填入 Vibetransfer。
+3. 需要授权时，界面会显示授权链接；复制链接到浏览器完成登录即可，应用不会自行打开浏览器。
+4. 完成后保存站点。
+
+已配置的云盘站点可以正常修改名称、起始目录等普通字段，不会强制重新认证。只有点击“重新配置”、更换凭据或更换服务时，才需要重新走配置流程；Drive 在该流程中可以选择沿用已保存的 Client ID 和 Secret。
+
+### standard 与 full
+
+- `standard` 注册：Drive、OneDrive、Dropbox、MEGA、S3。
+- `full` 使用 rclone `backend/all`，覆盖其余云存储后端；向导会过滤本地文件系统、协议后端和组合/虚拟后端，只展示可作为云盘配置的服务。
+- 不同云盘的具体字段和授权方式由 rclone 后端提供。若服务商改变了 API、OAuth 或区域要求，应以向导当时显示的内容为准。
+
+## 站点管理
+
+### 添加和编辑
+
+1. 在站点列表点击右下角的添加按钮。
+2. 选择协议或“云存储”。
+3. 填写站点名称、主机、端口、认证信息和起始目录。
+4. 按需展开“高级选项”，调整连接超时、传输超时、底层重试次数及协议专用参数。
+5. 保存后点击站点连接；连接过程中可以主动取消。
+
+SFTP 的“高级选项”还包含分块大小、在途请求数、并发读取/写入、FSTAT、符号链接和 SSHJ 写入窗口。FTP/FTPS 可调整 EPSV、MLSD、隐藏文件和证书校验。云存储的字段由向导动态生成。
+
+### 分组和排序
+
+- 站点列表固定包含“全部服务器”，且始终排在第一位；不存在单独的“未分组”。
+- 可以创建、重命名、折叠和删除自定义分组。删除分组不会删除站点，站点仍保留在“全部服务器”中。
+- 长按站点或分组后可拖动排序，也可以把站点直接拖入分组。
+- 从“全部服务器”拖入自定义分组是复制关系，不会把站点从全部列表中移除。
+- 拖入“全部服务器”用于调整全局顺序，不会自动从原自定义分组移除；要退出自定义分组，使用分组菜单中的“从分组移除”。
+- 侧边栏中的服务器按最近一次成功进入的时间从新到旧排列，方便快速回到常用站点。
+
+### 代理
+
+应用支持全局 SOCKS5 代理。每个站点有三档选择：
+
+- 跟随全局：默认选项，使用“设置 → 网络代理”的地址。
+- 直连：该站点绕过全局代理。
+- SOCKS5：为该站点单独填写 `host:port`。
+
+代理同时作用于 rclone 传输、云盘配置向导和 SSHJ/SFTP 连接。当前只支持 SOCKS5，不提供 HTTP 代理模式。
+
+## 文件浏览
+
+进入站点后可以：
+
+- 按名称、修改时间或大小升序/降序排列；目录始终排在文件前面。
+- 在列表和网格之间切换。
+- 显示或隐藏点号文件；隐藏后不会保留已隐藏项目的选择状态。
+- 新建文件夹、重命名、删除文件或整个目录。
+- 长按进入多选，支持全选、批量下载和批量删除。
+- 下载单个文件或整个目录；下载大目录前会先扫描并提示文件数和总大小。
+- 打开文本文件预览，支持编码识别、行数/大小提示、截断提示和自动换行切换。二进制文件会提示不可预览，并可直接下载。
+- 系统返回键逐级返回上级目录；左上角菜单打开应用侧边栏，可切换到其他站点、队列或设置。
+
+浏览排序、列表/网格布局、点号文件显隐和图标颜色都会记住。
+
+## 上传、下载与续传
+
+### 上传
+
+- 支持系统文件选择器选择单个文件，也支持选择整个文件夹上传。
+- 应用直接读取系统返回的原文件 URI，并流式写入远端；不会先把整份文件复制到应用缓存或临时目录。
+- 文件夹上传先扫描目录树，再在远端逐级创建目录并排队上传文件。目标父目录不存在时会自动创建；0.9.5 已修复 SMB 文件夹上传首次因父目录不存在而失败的问题。
+- 远端目标文件已存在时拒绝覆盖，任务会显示冲突错误。
+- 上传完成后会核对源文件大小和修改时间。rclone 上传还会核对远端临时文件大小。
+
+普通上传使用 rclone，并先写入远端隐藏临时文件 `.vibetransfer-<任务ID>.part`，完成校验后再移动到最终文件名。若任务失败，失败详情会显示可能留下的远端临时路径。普通上传不支持断点续传：暂停、停止或应用退出后，继续时需要从头重试。
+
+### SFTP 上传续传
+
+在 SFTP 站点启用“SFTP 上传续传”后，上传改用 SSHJ 直连服务器：
+
+- 支持暂停、继续和应用重启后恢复。
+- 上传同样写入远端 `.part` 临时文件，完成校验后重命名为最终文件。
+- 进度约每 2 秒保存一次 checkpoint。
+- 继续时只回读并比较断点前最后 **64 KiB**，再核对源文件大小和修改时间；不会回读已经上传完的整个文件。
+- 如果远端临时文件长度、内容或源文件发生变化，会要求从头重试。
+- 如果服务器拒绝偏移写入（例如 `rclone serve sftp --vfs-cache-mode off`），会明确提示从头重试。
+
+### 下载
+
+- 所有下载都通过内置 rclone 读取远端数据。
+- 下载直接写入最终保存目录中的 pending 文件；完成时只做重命名或清除 Android MediaStore 的 pending 标记，不会再复制一份完整文件。
+- 下载支持暂停、继续和应用重启后恢复。
+- 每个任务会保存 checkpoint；继续前核对远端文件大小、修改时间和本地断点前最后 64 KiB。校验范围固定为 64 KiB，不会回读已经下载完的整个远端文件。
+- 传输过程中若远端文件大小或修改时间变化，会丢弃无效断点并提示从头重试。
+- WebDAV 服务器不支持 Range 时，只能从头重试。
+
+### 暂停行为
+
+| 操作 | 下载 | SSHJ SFTP 上传 | 其他上传（rclone） |
+| --- | --- | --- | --- |
+| 单个任务暂停/继续 | 从断点继续 | 从 checkpoint 继续 | 不支持；停止后从头重试 |
+| 应用退出后恢复 | 保留 pending 文件并继续 | 保留 checkpoint 并继续 | 从头重试 |
+| 暂停整个队列 | 运行中的可续传任务停在断点 | 运行中的任务停在 checkpoint | 正在运行的任务继续到完成 |
+
+“暂停队列”不会强行中断不支持续传的上传，以免把已经传了一半的数据直接报废。此类任务在队列中会显示为继续运行；单任务界面提供“停止”，并在确认后明确说明需要从头上传。单个任务取消时会尽量清理本地 pending 文件和可删除的远端临时文件。
+
+## 传输队列
+
+- 最大并发为 **64**，默认 **16**，可在 1–64 之间调整。
+- 下载和上传限速按“每个任务”计算，填 `0` 表示不限速；修改限速会在任务下次开始或继续时生效。
+- 队列会持久化到本地，应用重启后保留任务、进度、错误和 checkpoint。
+- 可设置添加任务后自动开始；关闭后新任务处于等待状态，需要手动开始。
+- 可设置失败时暂停排队任务：已运行任务可以完成，等待中的任务暂停，避免连续失败。
+- 队列支持暂停全部、继续全部、取消全部、清理已完成、清理失败与取消记录。
+- 失败任务可单独重试或从头重试；不完整或已取消的任务会清理其本地 pending 数据。
+- 所有大小的文件走同一条传输路径，不按文件大小做两套逻辑或不同的续传策略。
+
+### 通知
+
+前台传输通知显示：
+
+- 当前传输批次的总完成百分比；
+- 实时下载速率和上传速率；
+- 正在运行、等待中的任务数量；
+- 点击通知直接打开传输队列。
+
+百分比按本次传输批次中任务的完成度平均计算，不会把很久以前已完成的历史任务混进来。0.9.5 已去掉下载小文件时反复重置的 Indeterminate 转圈动画。
+
+## 设置
+
+### 存储
+
+- Android 10 及以上默认保存到 `Download/Vibetransfer`。
+- Android 8–9 默认保存到应用自己的外部下载目录，避免申请广泛存储权限。
+- 可通过系统文件夹选择器指定任意可写目录，授权会跨重启保留。
+- 也可切换回应用默认目录，或使用应用专用存储。
+- 不申请传统“所有文件访问”权限；用户选择的目录授权就是访问边界。
+
+### 传输
+
+- 最大并发任务数。
+- 每任务下载限速、上传限速，单位为 KiB/s，`0` 为不限速。
+- 添加后自动开始、失败时暂停排队任务、传输时保持屏幕常亮。
+- 跳转到 Android 系统通知设置。
+
+### 外观与浏览
+
+- 跟随系统、浅色或深色主题。
+- 分别设置文件夹和文件图标颜色。
+- 默认排序、列表/网格布局、点号文件显隐。
+- 图片、视频、音频、PDF、压缩包和常见文档会显示不同文件图标。
+- 可恢复全局选项默认值；下载目录在存储设置中单独管理。
+
+## 实现与性能
+
+- **无自建后端**：Android 应用直接运行内置 rclone 和 SSHJ，不依赖作者的服务器、数据库或中转服务。
+- **rclone RCD 复用**：每个站点复用常驻 rclone RCD 会话，浏览和传输共享同一个已认证连接，避免每个小文件重新启动进程和握手。
+- **SSH 连接池**：SSHJ/SFTP 会话按站点复用，最多 64 个，空闲 60 秒后回收。
+- **直读直写**：上传直接读原文件流，下载直接写最终目录中的 pending 文件，不生成整份中转副本。
+- **有界续传校验**：上传和下载续传都只校验断点附近 64 KiB，另外核对大小和修改时间，因此恢复成本不会随文件大小增长。
+- **凭据保护**：站点密码、私钥和云盘配置密钥使用 Android Keystore 支持的 AES-GCM 加密后保存；应用禁止系统备份。
+- **小文件优化**：不按文件大小分流，而是通过会话复用、默认 16 并发和最多 64 并发提升大量小文件的吞吐。
+
+更详细的历史实施记录和验收说明见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。
+
+## 已知边界
+
+- rclone 上传不支持断点续传；可暂停并续传的上传仅限启用 SSHJ 的 SFTP 站点。
+- SSHJ 上传续传要求服务器支持对已有文件按偏移写入；不支持时只能从头重试。
+- WebDAV 下载续传要求服务器正确处理 HTTP Range。
+- SMB 共享枚举取决于服务器权限；无法列举共享时需要手动填写共享名。
+- standard 包只包含常见云盘；需要更多后端时请安装 full 包。
+- Google Drive 必须提供自己的 Desktop OAuth Client ID 和 Client Secret。
+- 仅构建 `arm64-v8a` 和 `x86_64`，不提供 32 位 ARM 包。
+- FTP 明文传输不加密；需要加密时请使用 FTPS 或 SFTP。
 
 ## 从源码构建
 
-Android 工程位于项目根目录。安装 JDK 21、Android SDK Platform 36 和 Build Tools 36.0.0。重新编译内置 rclone 需要 Linux x86-64、Go 1.26.4、Android NDK r29 和 Python 3。切换 ABI 时，用脚本构建对应二进制。
+### 环境
+
+- JDK 21
+- Android SDK Platform 36
+- Android Build Tools 36.0.0
+- Android NDK r29
+- Go 1.26.4
+- Python 3
+- Linux x86-64 构建机
+
+设置 Android SDK 和 NDK 路径：
 
 ```bash
 export ANDROID_HOME=/path/to/android-sdk
 export RCLONE_ANDROID_NDK=/path/to/android-ndk-r29
-./engine/build-android.sh arm64-v8a x86_64
-./gradlew :app:assembleDebug :core:testDebugUnitTest
 ```
 
-Go 模块下载慢时，可在构建引擎的命令前加 `GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct`，仅对该次构建生效，保留 Go 模块校验。
+### 构建引擎和应用
 
-构建网盘引擎对比包时，先执行 `export RCLONE_EDITION=standard` 或 `export RCLONE_EDITION=full`，再运行 `bash engine/build-android.sh arm64-v8a x86_64` 和 `./gradlew :app:assembleRelease`。两步沿用同一环境变量。标准版增加 Drive、OneDrive、Dropbox、MEGA 和 S3，完整版引入上游 backend/all。两者共用应用界面和包名，通过「添加站点 → 云存储」选择服务并按向导配置。Google Drive 必须填写自己的桌面应用 OAuth Client ID 和 Client Secret，缺少任一项将拒绝授权和连接。执行 `unset RCLONE_EDITION` 恢复原版构建。
+不设置 `RCLONE_EDITION` 时使用 `app/src/main/jniLibs` 中的基础引擎。构建标准版或完整版时，引擎构建和 Gradle 构建必须使用同一个 `RCLONE_EDITION` 值：
 
-Debug APK 位于 `app/build/outputs/apk/debug/`。`assembleRelease` 生成 release APK，发行时用同一把应用签名密钥签名。适配层在 `app/src/main/java/com/freeftp/app/engine/`，任务调度及断点处理在同级的 `transfer/`。
+```bash
+export RCLONE_EDITION=standard   # 或 full
+./engine/build-android.sh arm64-v8a x86_64
+./gradlew :core:testDebugUnitTest :app:assembleRelease
+```
 
-内置 rclone v1.76.1 和 SSHJ 0.40.0。rclone 构建注册了 SFTP、FTP/FTPS、WebDAV、SMB、本地后端以及各种云盘。后续可以独立升级引擎，或添加后端和站点配置。实现差异和后续验收见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。
+构建 standard/full 引擎时，脚本会把产物写入 `app/build/engines/<edition>/<abi>/librclone.so`，Gradle 随后从对应目录打包。切换 edition 前先执行 `unset RCLONE_EDITION` 可恢复基础构建。
+
+Go 模块下载较慢时，可以只对本次构建使用镜像：
+
+```bash
+GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct \
+  ./engine/build-android.sh arm64-v8a x86_64
+```
+
+该方式仍会校验 Go 模块校验和。
+
+### 签名和产物
+
+- Debug APK：`app/build/outputs/apk/debug/`
+- Release APK：`app/build/outputs/apk/release/`
+- Release 签名读取项目根目录的 `keystore.properties`；可参考 `keystore.properties.example`。签名材料不应提交到仓库。
+- 发布包需要与旧版本使用同一把签名密钥，否则 Android 不允许覆盖升级。
+
+GitHub Actions 的 `release` 工作流会在推送 `v*` 标签时构建 standard/full 两种引擎、`arm64-v8a`/`x86_64` 两种 ABI，共四个 APK，并校验签名、原生库 ABI 和 SHA-256 后创建 GitHub Release。标签必须与 `app/build.gradle.kts` 中的 `versionName` 一致，例如 `v0.9.5`。
+
+### 测试
+
+核心测试不依赖真实设备：
+
+```bash
+./gradlew :core:testDebugUnitTest
+```
+
+测试覆盖路径处理、配置存储、FTP/SFTP 客户端、传输与续传校验等逻辑。真机仍建议验证系统文件选择器、后台通知、目录授权、锁屏和不同厂商的省电策略。
+
+## 项目结构
+
+```text
+app/                    Android UI、站点管理、传输队列、存储适配
+core/                   协议客户端、配置加密、文件模型、核心测试
+engine/                 rclone Android 构建入口和 standard/full 后端清单
+dist/                   已构建的发行 APK 和校验文件
+IMPLEMENTATION.md       历史实施记录、验证细节和后续验收项
+```
+
+## 许可证
+
+项目使用 Apache License 2.0，第三方组件和许可证说明见 [NOTICE](NOTICE)。
