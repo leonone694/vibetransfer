@@ -97,6 +97,8 @@ jobs:
           go-version: "1.26.4"
           cache: false
 
+      - uses: android-actions/setup-android@v4.0.4
+
       - name: Install Android SDK packages and NDK r29
         run: |
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
