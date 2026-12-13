@@ -6,13 +6,19 @@ on:
       - "v*"
   workflow_dispatch:
 
+# Build jobs only read the repo; only the release job may write.
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
     name: ${{ matrix.edition }} / ${{ matrix.abi }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -45,6 +51,47 @@ jobs:
           java-version: "21"
           cache: gradle
 
+      # Fail in the first minute if a secret is missing or mistyped,
+      # instead of after four Go engine builds.
+      - name: Restore and validate signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "Missing secret: $name" >&2
+              exit 1
+            fi
+          done
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > release.p12
+          chmod 600 release.p12
+          keytool -list -keystore release.p12 -storetype PKCS12 \
+            -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" > /dev/null
+          python3 - <<'PY'
+          import os
+
+          def esc(value):
+              value = (value.replace("\\", "\\\\")
+                            .replace("\n", "\\n")
+                            .replace("\r", "\\r"))
+              # Properties.load(InputStream) is ISO-8859-1 and trims leading
+              # spaces in values; escape both cases explicitly.
+              value = "".join(c if ord(c) < 128 else "\\u%04x" % ord(c) for c in value)
+              if value.startswith(" "):
+                  value = "\\" + value
+              return value
+
+          with open("keystore.properties", "w", encoding="utf-8") as f:
+              f.write("storeFile=release.p12\n")
+              f.write("storePassword=" + esc(os.environ["KEYSTORE_PASSWORD"]) + "\n")
+              f.write("keyAlias=" + esc(os.environ["KEY_ALIAS"]) + "\n")
+              f.write("keyPassword=" + esc(os.environ["KEY_PASSWORD"]) + "\n")
+          PY
+          chmod 600 keystore.properties
+
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.4"
@@ -52,39 +99,56 @@ jobs:
 
       - name: Install Android SDK packages and NDK r29
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          ndk_pkg=$(sdkmanager --list 2>/dev/null | grep -oE 'ndk;29\.[0-9.]+' | sort -V | tail -1)
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$sdk_root" ]; then
+            echo "ANDROID_HOME / ANDROID_SDK_ROOT is not set on this runner" >&2
+            exit 1
+          fi
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            sdkmanager=$(command -v sdkmanager || true)
+          fi
+          if [ -z "$sdkmanager" ] || [ ! -x "$sdkmanager" ]; then
+            echo "sdkmanager not found under $sdk_root" >&2
+            exit 1
+          fi
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          ndk_pkg=$("$sdkmanager" --list 2>/dev/null | grep -oE 'ndk;29\.[0-9.]+' | sort -V | tail -1)
+          if [ -z "$ndk_pkg" ]; then
+            echo "No NDK r29 package listed by sdkmanager" >&2
+            exit 1
+          fi
           echo "Installing $ndk_pkg"
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "$ndk_pkg"
-          ndk_dir="$ANDROID_HOME/ndk/${ndk_pkg#ndk;}"
-          echo "RCLONE_ANDROID_NDK=$ndk_dir" >> "$GITHUB_ENV"
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" "$ndk_pkg"
+          echo "RCLONE_ANDROID_NDK=$sdk_root/ndk/${ndk_pkg#ndk;}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT_RESOLVED=$sdk_root" >> "$GITHUB_ENV"
 
       - name: Build rclone engine (${{ matrix.abi }} only)
         run: bash engine/build-android.sh "${{ matrix.abi }}"
 
-      - name: Restore signing key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > release.p12
-          {
-            echo "storeFile=release.p12"
-            echo "storePassword=$KEYSTORE_PASSWORD"
-            echo "keyAlias=$KEY_ALIAS"
-            echo "keyPassword=$KEY_PASSWORD"
-          } > keystore.properties
-
       - name: Assemble release APK
         run: ./gradlew :app:assembleRelease
 
-      - name: Collect APK
+      - name: Collect and verify APK
         run: |
           mkdir -p dist
           name="Vibetransfer-${{ steps.version.outputs.version }}-${{ matrix.edition }}-${{ matrix.abi }}.apk"
           cp app/build/outputs/apk/release/app-release.apk "dist/$name"
+          # The APK must contain exactly the requested ABI, nothing else.
+          python3 - "dist/$name" "${{ matrix.abi }}" <<'PY'
+          import sys, zipfile
+
+          apk, abi = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(apk) as z:
+              libs = [n for n in z.namelist() if n.startswith("lib/") and not n.endswith("/")]
+          abis = sorted({n.split("/")[1] for n in libs})
+          print("native libs:", libs)
+          if abis != [abi]:
+              sys.exit(f"APK ABIs {abis} != expected [{abi}]")
+          if f"lib/{abi}/librclone.so" not in libs:
+              sys.exit("librclone.so missing from APK")
+          PY
+          "$ANDROID_SDK_ROOT_RESOLVED/build-tools/36.0.0/apksigner" verify --print-certs "dist/$name" | grep -i "SHA-256"
           cd dist && sha256sum "$name" > "$name.sha256"
           ls -la
 
@@ -97,6 +161,9 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -115,6 +182,12 @@ jobs:
             tag="v$version"
           fi
           ls -la dist
+          apk_count=$(find dist -name '*.apk' | wc -l)
+          if [ "$apk_count" -ne 4 ]; then
+            echo "Expected 4 APKs (standard/full x arm64-v8a/x86_64), got $apk_count" >&2
+            exit 1
+          fi
+          (cd dist && sha256sum -c ./*.sha256)
           if gh release view "$tag" --repo "${{ github.repository }}" > /dev/null 2>&1; then
             gh release upload "$tag" dist/* --clobber --repo "${{ github.repository }}"
           else
