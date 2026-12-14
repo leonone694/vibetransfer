@@ -182,7 +182,8 @@ class RcloneRemote(
     private fun rcPath(path: String): String {
         val parts = if (protocol == Protocol.SMB) RemotePath.segments(profile.smbPath(path))
             else RemotePath.segments(path)
-        return "[site:]/" + parts.joinToString("/") { Uri.encode(it) }
+        val fs = if (protocol == Protocol.SMB) "site:" else root
+        return "[$fs]/" + parts.joinToString("/") { Uri.encode(it) }
     }
 
     override fun download(
