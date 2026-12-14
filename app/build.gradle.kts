@@ -33,8 +33,8 @@ android {
         // tag "v1.9.1"). Kept as literals here rather than behind a constant: F-Droid's
         // update checker reads these values straight out of defaultConfig, and cannot
         // resolve a reference.
-        versionCode = 23
-        versionName = "0.9.5"
+        versionCode = 24
+        versionName = "1.0.0"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64").filter { abi ->
                 engineDir.resolve("$abi/librclone.so").isFile
