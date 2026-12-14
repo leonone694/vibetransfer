@@ -30,7 +30,7 @@ class SessionHolder(
     suspend fun connect(profile: ServerProfile, acceptedFingerprint: String?, request: ConnectionAttempt) = browseMutex.withLock {
         request.watch {}
         if (profile.protocol == Protocol.SFTP) hostKeys.confirm(profile, acceptedFingerprint, rclone.proxy(profile.networkProxy), request)
-        val client = RcloneRemote(profile, rclone, attempt = request)
+        val client = RcloneRemote(profile, rclone, serveFiles = true, attempt = request)
         try {
             client.list(profile.initialPath)
             request.commit()
