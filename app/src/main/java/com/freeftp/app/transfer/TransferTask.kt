@@ -5,10 +5,10 @@ import com.freeftp.core.transfer.TransferDirection
 import org.json.JSONObject
 
 enum class TransferState {
-    QUEUED, RUNNING, STOPPING, PAUSED, STOPPED, SAVING, COMPLETED, FAILED, CANCELLED;
+    QUEUED, RUNNING, STOPPING, PAUSED, STOPPED, SAVING, COMPLETED, SKIPPED, FAILED, CANCELLED;
 
     val isActive get() = this == QUEUED || this == RUNNING || this == STOPPING || this == SAVING
-    val isTerminal get() = this == COMPLETED || this == FAILED || this == CANCELLED
+    val isTerminal get() = this == COMPLETED || this == SKIPPED || this == FAILED || this == CANCELLED
     val canCancel get() = !isTerminal && this != SAVING
 }
 

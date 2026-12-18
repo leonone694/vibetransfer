@@ -117,7 +117,7 @@ class TransferService : Service() {
         if (batch.isEmpty()) return 0
         val completed = batch.sumOf { task ->
             when {
-                task.state == TransferState.COMPLETED -> 1.0
+                task.state == TransferState.COMPLETED || task.state == TransferState.SKIPPED -> 1.0
                 task.total > 0 -> (task.transferred.toDouble() / task.total).coerceIn(0.0, 1.0)
                 else -> 0.0
             }

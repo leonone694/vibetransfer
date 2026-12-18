@@ -52,6 +52,7 @@ class TransferQueue(
         Thread(work, "transfer-queue-writer").apply { isDaemon = true }
     }
 
+    private val migrated = mutableListOf<TransferTask>()
     private val restored = restore()
     private val _tasks = MutableStateFlow(restored.first)
     val transfers = _tasks.asStateFlow()
@@ -70,6 +71,11 @@ class TransferQueue(
 
     init {
         File(context.filesDir, "transfer-work").deleteRecursively()
+        if (migrated.isNotEmpty()) modify(start = false) {
+            save(_tasks.value)
+            discardBatch(migrated)
+            migrated.clear()
+        }
     }
 
     private data class RunningTask(val remoteTarget: RemoteTarget?, val signal: TransferControl)
@@ -152,7 +158,7 @@ class TransferQueue(
     fun resumeAll() = modify {
         if (_tasks.value.any { it.state == TransferState.STOPPING }) return@modify
         save(_tasks.value.map {
-            if (it.state == TransferState.PAUSED) requeue(it, pause = false) else it
+            if (it.state == TransferState.PAUSED) it.requeued() else it
         }, paused = false)
     }
 
@@ -167,18 +173,18 @@ class TransferQueue(
 
     fun cancel(id: String) = modify(start = false) { interrupt(id, TransferControl.Action.CANCEL) }
 
-    fun cancelAll() = modify(start = false) {
-        val pending = _tasks.value.filter { it.state.canCancel }
+    fun cancelAll(ids: Set<String>) = modify(start = false) {
+        val pending = _tasks.value.filter { it.state.canCancel && it.id in ids }
         val stopped = pending.filterNot { it.id in running }
         save(_tasks.value.map {
             when {
-                !it.state.canCancel -> it
+                !it.state.canCancel || it.id !in ids -> it
                 it.id in running -> it.copy(state = TransferState.STOPPING)
                 else -> it.copy(state = TransferState.CANCELLED, speed = 0)
             }
         })
         pending.forEach { running[it.id]?.signal?.request(TransferControl.Action.CANCEL) }
-        stopped.forEach(::discardLocal)
+        discardBatch(stopped)
     }
 
     private fun interrupt(id: String, action: TransferControl.Action) {
@@ -202,64 +208,59 @@ class TransferQueue(
         val task = _tasks.value.firstOrNull { it.id == id } ?: return@modify
         if (task.state !in setOf(TransferState.PAUSED, TransferState.STOPPED, TransferState.FAILED)) return@modify
         if (task.committing || (task.restartRequired && !fromStart)) return@modify
-        val next = if (fromStart) {
-            if (task.engine == TransferEngine.RCLONE_DOWNLOAD && task.outputPending) {
-                publisher.abort(task.outputUri)
-            }
-            task.copy(
-                engine = if (task.engine == TransferEngine.SSHJ_UPLOAD) TransferEngine.RCLONE_UPLOAD else task.engine,
-                checkpoint = 0,
-                transferred = 0,
-                sourceModified = null,
-                restartRequired = false,
-                outputUri = if (task.engine == TransferEngine.RCLONE_DOWNLOAD) null else task.outputUri,
-                outputPending = if (task.engine == TransferEngine.RCLONE_DOWNLOAD) false else task.outputPending,
-            )
-        } else {
-            task
-        }
-        val released = requeue(next, pause = false)
-        val tasks = _tasks.value.map { if (it.id == id) released else it }
-        save(tasks, paused = false)
+        if (fromStart && task.outputPending) publisher.abort(task.outputUri)
+        save(_tasks.value.map { if (it.id == id) task.requeued(fromStart) else it }, paused = false)
     }
 
-    fun clearHistory(failures: Boolean) = modify(start = false) {
-        removeIf { task ->
-            if (failures) task.state == TransferState.FAILED || task.state == TransferState.CANCELLED
-            else task.state == TransferState.COMPLETED
-        }
+    fun retryFailed(ids: Set<String>, includeRestarts: Boolean) = modify {
+        val before = _tasks.value
+        val after = before.retryFailures(ids, includeRestarts, publisher::abort)
+        if (before != after) save(after, paused = false)
+    }
+
+    fun clearHistory(state: TransferState, ids: Set<String>) = modify(start = false) {
+        if (state.isTerminal) removeIf { it.state == state && it.id in ids }
     }
 
     fun remove(id: String) = modify(start = false) { removeIf { it.id == id && it.state.isTerminal } }
 
     private fun removeIf(predicate: (TransferTask) -> Boolean) {
-        val removed = _tasks.value.filter(predicate)
-        save(_tasks.value.filterNot(predicate))
-        removed.forEach(::discardLocal)
+        val (removed, retained) = _tasks.value.partition(predicate)
+        if (removed.isEmpty()) return
+        save(retained)
+        // Completed, cancelled and skipped tasks already released their grants.
+        discardBatch(removed.filter { it.state == TransferState.FAILED })
+    }
+
+    private val TransferTask.grantUri get() = treeUri ?: localPath
+    private val TransferTask.needsGrant get() = engine != TransferEngine.RCLONE_DOWNLOAD &&
+        (!state.isTerminal || state == TransferState.FAILED)
+
+    private fun discardBatch(tasks: List<TransferTask>) {
+        if (tasks.isEmpty()) return
+        val grants = mutableSetOf<String>()
+        for (task in tasks) {
+            if (task.outputPending) publisher.abort(task.outputUri)
+            if (task.engine != TransferEngine.RCLONE_DOWNLOAD) grants.add(task.grantUri)
+        }
+        // Thousands of files from one folder share a single SAF permission.
+        for (task in _tasks.value) if (task.needsGrant) grants.remove(task.grantUri)
+        grants.forEach(::releaseGrant)
     }
 
     private fun discardLocal(task: TransferTask) {
         if (task.outputPending) publisher.abort(task.outputUri)
-        val grantUri = task.treeUri ?: task.localPath
-        val others = _tasks.value.any {
-            it.id != task.id && (it.treeUri ?: it.localPath) == grantUri &&
-                (!it.state.isTerminal || it.state == TransferState.FAILED)
-        }
-        if (task.engine != TransferEngine.RCLONE_DOWNLOAD && !others) {
-            runCatching {
-                context.contentResolver.releasePersistableUriPermission(
-                    Uri.parse(grantUri), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            }
-        }
+        if (task.engine == TransferEngine.RCLONE_DOWNLOAD) return
+        val grant = task.grantUri
+        if (_tasks.value.none { it.needsGrant && it.grantUri == grant }) releaseGrant(grant)
     }
 
-    private fun requeue(task: TransferTask, pause: Boolean = _isPaused.value): TransferTask {
-        val next = task.copy(
-            state = TransferState.QUEUED, error = null, speed = 0,
-            transferred = if (task.resumable) task.checkpoint else 0,
-        )
-        return if (pause) next.copy(state = heldState(next)) else next
+    private fun releaseGrant(grant: String) {
+        runCatching {
+            context.contentResolver.releasePersistableUriPermission(
+                Uri.parse(grant), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
     }
 
     private fun heldState(task: TransferTask): TransferState = if (task.resumable || task.state == TransferState.QUEUED) {
@@ -290,11 +291,11 @@ class TransferQueue(
         val preferences = settings.current
         var slots = preferences.parallelTasks - running.size
         if (_isPaused.value || slots <= 0) return
-        val candidates = _tasks.value.filter { it.state == TransferState.QUEUED }
-        if (candidates.isEmpty()) return
+        val candidates = _tasks.value
         val sites = cachedSitesLocked()
         val occupied = running.values.mapNotNull { it.remoteTarget }.toMutableSet()
         for (next in candidates) {
+            if (next.state != TransferState.QUEUED || next.id in running) continue
             val site = sites[next.profileId]
             val target = site?.let {
                 val service = if (it.protocol.isFtpFamily) "ftp" else it.protocol.name
@@ -376,10 +377,11 @@ class TransferQueue(
                 val state = when (intent) {
                     TransferControl.Action.PAUSE -> heldState(row)
                     TransferControl.Action.CANCEL -> TransferState.CANCELLED
-                    null -> TransferState.FAILED
+                    null -> if (row.isDuplicate(e)) TransferState.SKIPPED else TransferState.FAILED
                 }
                 val error = when {
                     row.committing -> "无法确认提交结果，请在目标目录检查文件。"
+                    state == TransferState.SKIPPED -> null
                     intent == null -> e.message?.take(1000) ?: "传输失败"
                     else -> null
                 }
@@ -399,7 +401,7 @@ class TransferQueue(
                 } else {
                     put(updated, Persistence.ASYNC)
                 }
-                if (state == TransferState.CANCELLED) discardLocal(row)
+                if (state == TransferState.CANCELLED || state == TransferState.SKIPPED) discardLocal(updated)
             }
         } finally {
             synchronized(lock) {
@@ -520,7 +522,10 @@ class TransferQueue(
         val entries = contents.getJSONArray("tasks")
         val tasks = List(entries.length()) { index ->
             val task = TransferTask.fromJson(entries.getJSONObject(index))
-            when (task.state) {
+            if (task.isLegacyDuplicate()) {
+                migrated.add(task)
+                task.copy(state = TransferState.SKIPPED, error = null)
+            } else when (task.state) {
                 TransferState.SAVING -> task.copy(
                     state = TransferState.FAILED,
                     error = "保存过程被中断，请在目标目录核对文件。",
