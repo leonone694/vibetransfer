@@ -33,8 +33,8 @@ android {
         // tag "v1.9.1"). Kept as literals here rather than behind a constant: F-Droid's
         // update checker reads these values straight out of defaultConfig, and cannot
         // resolve a reference.
-        versionCode = 24
-        versionName = "1.0.0"
+        versionCode = 27
+        versionName = "1.0.1-rc1"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64").filter { abi ->
                 engineDir.resolve("$abi/librclone.so").isFile
@@ -130,7 +130,11 @@ dependencies {
     implementation(libs.compose.material.icons.extended)
     implementation(libs.compose.ui.tooling.preview)
     debugImplementation(libs.compose.ui.tooling)
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
+
+tasks.withType<Test>().configureEach { useJUnitPlatform() }
 
 val verifyRclone = tasks.register("verifyRclone") {
     val engines = fileTree(engineDir) { include("*/librclone.so") }

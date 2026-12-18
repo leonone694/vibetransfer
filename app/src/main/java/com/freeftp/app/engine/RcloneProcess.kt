@@ -11,10 +11,10 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import org.json.JSONObject
 
@@ -183,18 +183,31 @@ class RcloneControl(
             ).toByteArray(Charsets.UTF_8)
         val footer = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
         val query = "fs=${URLEncoder.encode(fs, "UTF-8")}&remote=${URLEncoder.encode(remote, "UTF-8")}"
-        val connection = connect("operations/uploadfile?$query", timeout)
-        val finished = AtomicBoolean(false)
+        // One rcd is shared by concurrent transfers. Only this upload's stats
+        // may advance its progress or extend its idle deadline.
+        val group = "upload-${UUID.randomUUID()}"
+        val groupArgs = params("group" to group)
+        // The synchronous RC response is silent until the backend finishes.
+        // Enforce inactivity below instead of timing out the entire response.
+        val connection = connect("operations/uploadfile?$query&_group=$group", 0)
+        val finished = CountDownLatch(1)
         val timedOut = AtomicBoolean(false)
-        val lastActivity = AtomicLong(System.currentTimeMillis())
+        val progress = UploadProgress(length, timeout)
         val watchdog = thread(name = "rclone-upload-watchdog", isDaemon = true) {
-            while (!finished.get()) {
-                if (System.currentTimeMillis() - lastActivity.get() >= timeout) {
+            while (!finished.await(500, TimeUnit.MILLISECONDS)) {
+                // Rcat counts bytes consumed by the backend after read-ahead.
+                // A successful stats request alone is not transfer activity.
+                val bytes = runCatching {
+                    call("core/stats", groupArgs, 1_000).optLong("bytes", 0L)
+                }.getOrDefault(0L)
+                if (finished.count == 0L) break
+                progress.sample(bytes, onProgress)
+                if (progress.idle()) {
                     timedOut.set(true)
+                    runCatching { call("job/stopgroup", groupArgs, 1_000) }
                     connection.disconnect()
                     return@thread
                 }
-                Thread.sleep(250)
             }
         }
         try {
@@ -211,11 +224,10 @@ class RcloneControl(
                 while (written < length) {
                     val count = input.read(buffer, 0, minOf(buffer.size.toLong(), length - written).toInt())
                     if (count < 0) throw java.io.EOFException("源文件比记录的长度短")
-                    onChunk(count) { lastActivity.set(System.currentTimeMillis()) }
+                    onChunk(count, progress::activity)
                     output.write(buffer, 0, count)
                     written += count
-                    lastActivity.set(System.currentTimeMillis())
-                    onProgress(written)
+                    progress.activity()
                 }
                 if (input.read() >= 0) throw java.io.IOException("源文件已增长，请从头重试")
                 output.write(footer)
@@ -223,21 +235,22 @@ class RcloneControl(
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (timedOut.get()) throw java.net.SocketTimeoutException()
             if (code !in 200..299) {
                 val message = runCatching { JSONObject(body).optString("error") }.getOrNull()
                     .orEmpty().ifBlank { "rclone 上传失败，HTTP $code" }
                 error(message.take(1000))
             }
-            if (timedOut.get()) throw java.io.IOException("上传超时，没有检测到传输进度")
         } catch (e: java.io.IOException) {
             if (timedOut.get()) throw java.io.IOException("上传超时，没有检测到传输进度", e)
             throw e
         } finally {
-            finished.set(true)
+            finished.countDown()
             onInterrupt(null)
             connection.disconnect()
-            watchdog.join(1_000)
+            watchdog.join()
         }
+        progress.sample(length, onProgress)
     }
 
     internal fun readFile(
