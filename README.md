@@ -10,8 +10,8 @@ Vibetransfer 是一个 Android 文件传输客户端，当前版本为 **1.0.2-r
 
 | 安装包 | 云存储范围 | 说明 |
 | --- | --- | --- |
-| `Vibetransfer-1.0.2-rc1-standard.apk` | Google Drive、OneDrive、Dropbox、MEGA、Amazon S3 及 S3 兼容存储 | 体积较小，适合只使用常见网盘的用户 |
-| `Vibetransfer-1.0.2-rc1-full.apk` | rclone `backend/all` 中提供的其余云存储后端 | 云盘种类最全，APK 体积也更大 |
+| `Vibetransfer-*-standard.apk` | Google Drive、OneDrive、Dropbox、MEGA、Amazon S3 及 S3 兼容存储 | 体积较小，适合只使用常见网盘的用户 |
+| `Vibetransfer-*-full.apk` | rclone `backend/all` 中提供的其余云存储后端 | 云盘种类最全，APK 体积也更大 |
 
 两个包都包含 SFTP、FTP、FTPS、WebDAV、SMB，以及相同的站点、浏览、队列和续传功能。它们使用同一个应用 ID `app.vibetransfer.android`，因此 standard 与 full 会互相覆盖安装；与 FreeFTP 可以并排安装。
 
@@ -136,7 +136,7 @@ SFTP 的“高级选项”还包含分块大小、在途请求数、并发读取
 
 - 支持系统文件选择器选择单个文件，也支持选择整个文件夹上传。
 - 应用直接读取系统返回的原文件 URI，并流式写入远端；不会先把整份文件复制到应用缓存或临时目录。
-- 文件夹上传先扫描目录树，再在远端逐级创建目录并排队上传文件。目标父目录不存在时会自动创建；0.9.5 已修复 SMB 文件夹上传首次因父目录不存在而失败的问题。
+- 文件夹上传先扫描目录树，再在远端逐级创建目录并排队上传文件。目标父目录不存在时会自动创建；已修复 SMB 文件夹上传首次因父目录不存在而失败的问题。
 - 上传前或提交前确认远端目标已存在时，保留原文件并将任务归入「已跳过」。这只表示同名，不保证文件内容一致。
 - 上传完成后会核对源文件大小和修改时间。rclone 上传还会核对远端临时文件大小。
 
@@ -194,7 +194,7 @@ SFTP 的“高级选项”还包含分块大小、在途请求数、并发读取
 - 正在运行、等待中的任务数量；
 - 点击通知直接打开传输队列。
 
-百分比按本次传输批次中任务的完成度平均计算，不会把很久以前已完成的历史任务混进来。0.9.5 已去掉下载小文件时反复重置的 Indeterminate 转圈动画。
+百分比按本次传输批次中任务的完成度平均计算，不会把很久以前已完成的历史任务混进来。
 
 ## 设置
 
@@ -291,7 +291,11 @@ GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct \
 - Release 签名读取项目根目录的 `keystore.properties`；可参考 `keystore.properties.example`。签名材料不应提交到仓库。
 - 发布包需要与旧版本使用同一把签名密钥，否则 Android 不允许覆盖升级。
 
+<<<<<<< HEAD
 GitHub Actions 的 `release` 工作流会在推送 `v*` 标签时构建 standard/full 两种引擎、`arm64-v8a`/`x86_64` 两种 ABI，共四个 APK，并校验签名、原生库 ABI 和 SHA-256 后创建 GitHub Release。标签必须与 `app/build.gradle.kts` 中的 `versionName` 一致，例如 `v1.0.2-rc1`。
+=======
+GitHub Actions 的 `release` 工作流会在推送 `v*` 标签时构建 standard/full 两种引擎、`arm64-v8a`/`x86_64` 两种 ABI，共四个 APK，并校验签名、原生库 ABI 和 SHA-256 后创建 GitHub Release。标签必须与 `app/build.gradle.kts` 中的 `versionName` 一致。
+>>>>>>> cbeb2af90c4c8f32f6114d9a9faf55c0988d6a28
 
 ### 测试
 
