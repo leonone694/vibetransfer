@@ -836,11 +836,6 @@ private fun CopyMoveProgressDialog(progress: CopyMoveProgressState, onDismiss: (
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Text(
-                        "此操作直接通过 rclone 执行，不会加入传输列表，也不支持暂停。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 } else if (progress.error != null) {
                     Text(
                         progress.error,
