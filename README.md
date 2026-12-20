@@ -291,11 +291,7 @@ GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct \
 - Release 签名读取项目根目录的 `keystore.properties`；可参考 `keystore.properties.example`。签名材料不应提交到仓库。
 - 发布包需要与旧版本使用同一把签名密钥，否则 Android 不允许覆盖升级。
 
-<<<<<<< HEAD
-GitHub Actions 的 `release` 工作流会在推送 `v*` 标签时构建 standard/full 两种引擎、`arm64-v8a`/`x86_64` 两种 ABI，共四个 APK，并校验签名、原生库 ABI 和 SHA-256 后创建 GitHub Release。标签必须与 `app/build.gradle.kts` 中的 `versionName` 一致，例如 `v1.0.2-rc1`。
-=======
 GitHub Actions 的 `release` 工作流会在推送 `v*` 标签时构建 standard/full 两种引擎、`arm64-v8a`/`x86_64` 两种 ABI，共四个 APK，并校验签名、原生库 ABI 和 SHA-256 后创建 GitHub Release。标签必须与 `app/build.gradle.kts` 中的 `versionName` 一致。
->>>>>>> cbeb2af90c4c8f32f6114d9a9faf55c0988d6a28
 
 ### 测试
 
