@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -222,6 +223,7 @@ fun BrowserScreen(
                             )
                             DropdownMenuItem(
                                 text = { Text("粘贴") },
+                                leadingIcon = { Icon(Icons.Filled.ContentPaste, contentDescription = null) },
                                 enabled = clipboard != null && !state.showingShares && !state.loading,
                                 onClick = {
                                     showOverflow = false
