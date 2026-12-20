@@ -36,6 +36,9 @@ internal fun BrowserDisplayBar(
     sort: BrowserSort,
     layout: BrowserLayout,
     showDotfiles: Boolean,
+    folderCount: Int,
+    fileCount: Int,
+    hiddenCount: Int,
     onSort: (BrowserSort) -> Unit,
     onToggleDotfiles: () -> Unit,
     onToggleLayout: () -> Unit,
@@ -73,5 +76,14 @@ internal fun BrowserDisplayBar(
             )
         }
     }
+    Text(
+        buildString {
+            append("$folderCount 个子文件夹 · $fileCount 个文件")
+            if (hiddenCount > 0) append(" · 隐藏 $hiddenCount 项")
+        },
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 6.dp).testTag("folder-counts"),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     HorizontalDivider()
 }

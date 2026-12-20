@@ -56,6 +56,8 @@ data class BrowserState(
     val selected: Set<String> = emptySet(),
     val pendingBulk: PendingBulkAction? = null,
     val folderUpload: FolderUpload? = null,
+    val details: RemoteEntryDetails? = null,
+    val selectionSummary: SelectionSizeSummary? = null,
 ) {
     val showingShares get() = browsesSmbShares && path == RemotePath.ROOT
     val selectionMode: Boolean get() = selected.isNotEmpty()
@@ -118,7 +120,13 @@ class BrowserViewModel(private val container: AppContainer) : ViewModel() {
 
     private fun load(path: String) {
         pendingLoad?.cancel()
-        _state.value = _state.value.copy(loading = true, error = null, selected = emptySet())
+        _state.value = _state.value.copy(
+            loading = true,
+            error = null,
+            selected = emptySet(),
+            details = null,
+            selectionSummary = null,
+        )
         pendingLoad = viewModelScope.launch {
             try {
                 directoryEntries = withContext(Dispatchers.IO) { container.session.withClient(connectionId) { it.list(path) } }
@@ -159,15 +167,85 @@ class BrowserViewModel(private val container: AppContainer) : ViewModel() {
         val selected = _state.value.selected
         _state.value = _state.value.copy(
             selected = if (entry.path in selected) selected - entry.path else selected + entry.path,
+            selectionSummary = null,
         )
     }
 
     fun selectAll() {
-        _state.value = _state.value.copy(selected = _state.value.entries.map { it.path }.toSet())
+        _state.value = _state.value.copy(
+            selected = _state.value.entries.map { it.path }.toSet(),
+            selectionSummary = null,
+        )
     }
 
     fun clearSelection() {
-        _state.value = _state.value.copy(selected = emptySet())
+        _state.value = _state.value.copy(selected = emptySet(), selectionSummary = null)
+    }
+
+    /** Reads fresh metadata and, for a folder, recursively counts its contents. */
+    fun viewDetails(entry: RemoteFile) {
+        _state.value = _state.value.copy(busyMessage = "正在读取详细信息…", error = null)
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    container.session.withClient(connectionId) { client ->
+                        val current = client.stat(entry.path)
+                        val scan = if (current.isDirectory) {
+                            client.scanForDownload(current.path, client.list(current.path))
+                        } else {
+                            null
+                        }
+                        RemoteEntryDetails(current, scan)
+                    }
+                }
+            }
+                .onSuccess { details ->
+                    _state.value = _state.value.copy(busyMessage = null, details = details)
+                }
+                .onFailure {
+                    _state.value = _state.value.copy(
+                        busyMessage = null,
+                        error = it.message ?: "无法读取详细信息",
+                    )
+                }
+        }
+    }
+
+    fun dismissDetails() {
+        _state.value = _state.value.copy(details = null)
+    }
+
+    /** Recursively totals everything in the current selection without touching the transfer queue. */
+    fun viewSelectionSize() {
+        val entries = _state.value.selectedEntries
+        if (entries.isEmpty()) return
+        val base = _state.value.path
+        _state.value = _state.value.copy(busyMessage = "正在统计所选内容…", error = null)
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    container.session.withClient(connectionId) { client ->
+                        client.scanForDownload(base, entries)
+                    }
+                }
+            }
+                .onSuccess { scan ->
+                    _state.value = _state.value.copy(
+                        busyMessage = null,
+                        selectionSummary = SelectionSizeSummary(entries.size, scan),
+                    )
+                }
+                .onFailure {
+                    _state.value = _state.value.copy(
+                        busyMessage = null,
+                        error = it.message ?: "无法统计所选内容大小",
+                    )
+                }
+        }
+    }
+
+    fun dismissSelectionSummary() {
+        _state.value = _state.value.copy(selectionSummary = null)
     }
 
     // ---------------------------------------------------------------- bulk actions

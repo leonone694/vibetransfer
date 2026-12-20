@@ -16,11 +16,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapVert
@@ -77,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freeftp.core.RemoteFile
 import com.freeftp.core.RemotePath
+import com.freeftp.core.permissionsToString
 import com.freeftp.app.settings.BrowserLayout
 import com.freeftp.app.settings.FileIconColor
 import java.text.DateFormat
@@ -148,6 +152,7 @@ fun BrowserScreen(
                     count = state.selected.size,
                     onClose = viewModel::clearSelection,
                     onSelectAll = viewModel::selectAll,
+                    onViewSize = viewModel::viewSelectionSize,
                     onDownload = viewModel::downloadSelected,
                     onDelete = viewModel::deleteSelected,
                 )
@@ -294,10 +299,14 @@ fun BrowserScreen(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            val counts = directoryContentCounts(state.entries)
             BrowserDisplayBar(
                 sort = preferences.browserSort,
                 layout = preferences.browserLayout,
                 showDotfiles = preferences.showDotfiles,
+                folderCount = counts.folders,
+                fileCount = counts.files,
+                hiddenCount = state.hiddenCount,
                 onSort = viewModel::setSort,
                 onToggleDotfiles = viewModel::toggleDotfiles,
                 onToggleLayout = viewModel::toggleLayout,
@@ -326,6 +335,7 @@ fun BrowserScreen(
                         onView = { onViewFile(entry.path) },
                         onToggleSelected = { viewModel.toggleSelection(entry) },
                         onDownload = { viewModel.download(entry) },
+                        onDetails = { viewModel.viewDetails(entry) },
                         onRename = { renaming = entry },
                         onDelete = { deleting = entry },
                     )
@@ -379,6 +389,10 @@ fun BrowserScreen(
         )
     }
     state.pendingBulk?.let { pending -> BulkConfirmDialog(pending, viewModel) }
+    state.details?.let { details -> EntryDetailsDialog(details, viewModel::dismissDetails) }
+    state.selectionSummary?.let { summary ->
+        SelectionSizeDialog(summary, viewModel::dismissSelectionSummary)
+    }
 
     state.error?.let { message ->
         AlertDialog(
@@ -457,6 +471,7 @@ private fun BrowserFileItem(
     onView: () -> Unit,
     onToggleSelected: () -> Unit,
     onDownload: () -> Unit,
+    onDetails: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -484,7 +499,7 @@ private fun BrowserFileItem(
                 modifier = Modifier.testTag("check-${entry.name}"),
             )
         } else {
-            if (!showingShares) FileActions(entry, onView, onDownload, onRename, onDelete)
+            if (!showingShares) FileActions(entry, onView, onDownload, onDetails, onRename, onDelete)
         }
     }
 
@@ -532,7 +547,12 @@ private fun fileDetails(entry: RemoteFile): String = buildString {
 
 @Composable
 private fun FileActions(
-    entry: RemoteFile, onView: () -> Unit, onDownload: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit,
+    entry: RemoteFile,
+    onView: () -> Unit,
+    onDownload: () -> Unit,
+    onDetails: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     Box {
@@ -546,6 +566,11 @@ private fun FileActions(
                     modifier = Modifier.testTag("menu-view"),
                 )
             }
+            DropdownMenuItem(
+                text = { Text("详细信息") }, onClick = { open = false; onDetails() },
+                leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
+                modifier = Modifier.testTag("menu-details"),
+            )
             DropdownMenuItem(
                 text = { Text(if (entry.isDirectory) "下载文件夹" else "下载") },
                 onClick = { open = false; onDownload() }, modifier = Modifier.testTag("menu-download"),
@@ -569,6 +594,7 @@ private fun SelectionBar(
     count: Int,
     onClose: () -> Unit,
     onSelectAll: () -> Unit,
+    onViewSize: () -> Unit,
     onDownload: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -583,12 +609,133 @@ private fun SelectionBar(
             IconButton(onClick = onSelectAll, modifier = Modifier.testTag("select-all")) {
                 Icon(Icons.Filled.SelectAll, contentDescription = "全选")
             }
+            IconButton(onClick = onViewSize, modifier = Modifier.testTag("selection-size")) {
+                Icon(Icons.Filled.Info, contentDescription = "查看所选内容总大小")
+            }
             IconButton(onClick = onDownload, modifier = Modifier.testTag("download-selected")) {
                 Icon(Icons.Filled.Download, contentDescription = "下载所选文件")
             }
             IconButton(onClick = onDelete, modifier = Modifier.testTag("delete-selected")) {
                 Icon(Icons.Filled.Delete, contentDescription = "删除所选项目")
             }
+        },
+    )
+}
+
+@Composable
+private fun EntryDetailsDialog(details: RemoteEntryDetails, onDismiss: () -> Unit) {
+    val entry = details.entry
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (entry.isDirectory) "文件夹详细信息" else "文件详细信息") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DetailRow("名称", entry.name)
+                DetailRow(
+                    "类型",
+                    when {
+                        entry.isSymlink && entry.isDirectory -> "符号链接（文件夹）"
+                        entry.isSymlink -> "符号链接（文件）"
+                        entry.isDirectory -> "文件夹"
+                        else -> "文件"
+                    },
+                )
+                if (!entry.isDirectory && entry.size >= 0) {
+                    DetailRow("大小", formatSize(entry.size), "details-size")
+                }
+                details.scan?.let { scan ->
+                    DetailRow("包含文件夹", "${scan.directoryCount} 个", "details-folders")
+                    DetailRow("包含文件", "${scan.fileCount} 个", "details-files")
+                    DetailRow("总大小", formatSize(scan.totalBytes.coerceAtLeast(0)), "details-total-size")
+                    if (scan.truncated) {
+                        Text(
+                            "内容较多，统计在达到扫描上限后停止，实际数量与大小可能更大。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("details-truncated"),
+                        )
+                    }
+                    if (scan.skippedSymlinks > 0) {
+                        Text(
+                            "有 ${scan.skippedSymlinks} 个目录符号链接未跟随统计。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                entry.modifiedEpochMillis?.let {
+                    DetailRow("修改时间", formatTimestamp(it))
+                }
+                entry.mimeType?.let { DetailRow("MIME 类型", it) }
+                entry.permissions?.let { DetailRow("权限", permissionsToString(it)) }
+                entry.owner?.let { DetailRow("所有者", it) }
+                entry.group?.let { DetailRow("所属组", it) }
+                entry.symlinkTarget?.let { DetailRow("链接目标", it) }
+                DetailRow("完整路径", entry.path)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.testTag("details-close")) { Text("关闭") }
+        },
+    )
+}
+
+@Composable
+private fun DetailRow(label: String, value: String, tag: String? = null) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = if (tag == null) Modifier else Modifier.testTag(tag),
+        )
+    }
+}
+
+@Composable
+private fun SelectionSizeDialog(summary: SelectionSizeSummary, onDismiss: () -> Unit) {
+    val scan = summary.scan
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("所选内容总大小") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("已选 ${summary.selectedItemCount} 个项目")
+                Text(
+                    "${scan.directoryCount} 个子文件夹 · ${scan.fileCount} 个文件",
+                    modifier = Modifier.testTag("selection-size-counts"),
+                )
+                Text(
+                    formatSize(scan.totalBytes.coerceAtLeast(0)),
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.testTag("selection-total-size"),
+                )
+                if (scan.truncated) {
+                    Text(
+                        "所选内容超过扫描上限，实际数量与总大小可能更大。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("selection-size-truncated"),
+                    )
+                }
+                if (scan.skippedSymlinks > 0) {
+                    Text(
+                        "有 ${scan.skippedSymlinks} 个目录符号链接未跟随统计。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.testTag("selection-size-close")) { Text("关闭") }
         },
     )
 }
@@ -681,3 +828,7 @@ fun formatSize(bytes: Long): String {
     }
     return String.format(java.util.Locale.US, "%.1f %s", value, units[unit])
 }
+
+private fun formatTimestamp(epochMillis: Long): String = DateFormat
+    .getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+    .format(Date(epochMillis))
