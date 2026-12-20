@@ -48,6 +48,17 @@ internal fun rcloneRemoteRoot(profile: ServerProfile, remoteName: String): Strin
     else -> "$remoteName:/"
 }
 
+/** Copy/move to SFTP benefits heavily from rclone's concurrent-write path. */
+internal fun needsSftpCopyOptimization(profile: ServerProfile): Boolean =
+    profile.protocol == Protocol.SFTP && !profile.sftpOptions.concurrentWrites
+
+internal fun optimizeSftpForCopy(profile: ServerProfile): ServerProfile =
+    if (needsSftpCopyOptimization(profile)) {
+        profile.copy(sftpOptions = profile.sftpOptions.copy(concurrentWrites = true))
+    } else {
+        profile
+    }
+
 /**
  * Returns why [destination] cannot receive [entries] on the same server, or null when
  * the obvious path conflicts are absent. Name conflicts are checked separately.

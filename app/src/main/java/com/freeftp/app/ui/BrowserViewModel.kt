@@ -14,6 +14,8 @@ import com.freeftp.app.engine.RcloneCopyMoveKind
 import com.freeftp.app.engine.RcloneFileOperationProgress
 import com.freeftp.app.engine.RcloneRemote
 import com.freeftp.app.engine.copyMoveDestinationProblem
+import com.freeftp.app.engine.needsSftpCopyOptimization
+import com.freeftp.app.engine.optimizeSftpForCopy
 import com.freeftp.app.settings.AppSettings
 import com.freeftp.app.settings.BrowserLayout
 import com.freeftp.app.settings.BrowserSort
@@ -21,6 +23,7 @@ import com.freeftp.core.RemoteFileOrdering
 import com.freeftp.core.RemoteFile
 import com.freeftp.core.RemoteFileAlreadyExistsException
 import com.freeftp.core.RemotePath
+import com.freeftp.core.ServerProfile
 import com.freeftp.core.CancellationSignal
 import com.freeftp.core.TransferCancelledException
 import com.freeftp.core.bulk.BulkTransferPolicy
@@ -323,35 +326,10 @@ class BrowserViewModel(private val container: AppContainer) : ViewModel() {
                 withContext(Dispatchers.IO) {
                     cancellation.throwIfCancelled()
                     if (crossServer) {
-                        container.session.withClient(connectionId) { client ->
-                            cancellation.throwIfCancelled()
-                            for (entry in item.entries) {
-                                val target = RemotePath.join(destination, entry.name)
-                                if (client.exists(target)) throw RemoteFileAlreadyExistsException(target)
-                            }
-                        }
-                        cancellation.throwIfCancelled()
-                        container.rclone.pairedControl(sourceProfile, destinationProfile).use { pair ->
-                            pair.copyOrMove(
-                                entries = item.entries,
-                                destinationPath = destination,
-                                kind = item.kind,
-                                onProgress = ::updatePasteProgress,
-                                cancellation = cancellation,
-                            )
-                        }
+                        checkDestinationTargets(item.entries, destination, cancellation)
+                        pasteAcrossServers(sourceProfile, destinationProfile, item, destination, cancellation)
                     } else {
-                        container.session.withClient(connectionId) { client ->
-                            val remote = client as? RcloneRemote
-                                ?: error("当前连接不支持 rclone 文件操作")
-                            remote.copyOrMove(
-                                entries = item.entries,
-                                destination = destination,
-                                kind = item.kind,
-                                onProgress = ::updatePasteProgress,
-                                cancellation = cancellation,
-                            )
-                        }
+                        pasteOnSameServer(destinationProfile, item, destination, cancellation)
                     }
                 }
                 _state.update { current ->
@@ -405,6 +383,113 @@ class BrowserViewModel(private val container: AppContainer) : ViewModel() {
             } finally {
                 if (activePasteCancel === cancellation) activePasteCancel = null
             }
+        }
+    }
+
+    private suspend fun checkDestinationTargets(
+        entries: List<RemoteFile>,
+        destination: String,
+        cancellation: CancellationSignal,
+    ) {
+        container.session.withClient(connectionId) { client ->
+            cancellation.throwIfCancelled()
+            for (entry in entries) {
+                val target = RemotePath.join(destination, entry.name)
+                if (client.exists(target)) throw RemoteFileAlreadyExistsException(target)
+            }
+        }
+    }
+
+    private suspend fun pasteAcrossServers(
+        sourceProfile: ServerProfile,
+        destinationProfile: ServerProfile,
+        item: FileClipboard,
+        destination: String,
+        cancellation: CancellationSignal,
+    ) {
+        fun run(optimizeSftp: Boolean, allowExistingTarget: Boolean) {
+            cancellation.throwIfCancelled()
+            container.rclone.pairedControl(
+                source = sourceProfile,
+                destination = destinationProfile,
+                optimizeDestinationSftpWrites = optimizeSftp,
+            ).use { pair ->
+                pair.copyOrMove(
+                    entries = item.entries,
+                    destinationPath = destination,
+                    kind = item.kind,
+                    onProgress = ::updatePasteProgress,
+                    cancellation = cancellation,
+                    allowExistingTarget = allowExistingTarget,
+                )
+            }
+        }
+
+        if (!needsSftpCopyOptimization(destinationProfile)) {
+            run(optimizeSftp = false, allowExistingTarget = false)
+            return
+        }
+        try {
+            run(optimizeSftp = true, allowExistingTarget = false)
+        } catch (e: TransferCancelledException) {
+            throw e
+        } catch (e: RemoteFileAlreadyExistsException) {
+            throw e
+        } catch (e: Exception) {
+            cancellation.throwIfCancelled()
+            // A few SFTP servers reject out-of-order writes. Resume with the profile's
+            // compatibility setting instead of making the fast path unusable there.
+            run(optimizeSftp = false, allowExistingTarget = true)
+        }
+    }
+
+    private suspend fun pasteOnSameServer(
+        profile: ServerProfile,
+        item: FileClipboard,
+        destination: String,
+        cancellation: CancellationSignal,
+    ) {
+        if (item.kind != RcloneCopyMoveKind.COPY || !needsSftpCopyOptimization(profile)) {
+            runBrowsedPaste(item, destination, cancellation, allowExistingTarget = false)
+            return
+        }
+        try {
+            val fastProfile = optimizeSftpForCopy(profile)
+            RcloneRemote(fastProfile, container.rclone, serveFiles = false).use { remote ->
+                remote.copyOrMove(
+                    entries = item.entries,
+                    destination = destination,
+                    kind = item.kind,
+                    onProgress = ::updatePasteProgress,
+                    cancellation = cancellation,
+                )
+            }
+        } catch (e: TransferCancelledException) {
+            throw e
+        } catch (e: RemoteFileAlreadyExistsException) {
+            throw e
+        } catch (e: Exception) {
+            cancellation.throwIfCancelled()
+            runBrowsedPaste(item, destination, cancellation, allowExistingTarget = true)
+        }
+    }
+
+    private suspend fun runBrowsedPaste(
+        item: FileClipboard,
+        destination: String,
+        cancellation: CancellationSignal,
+        allowExistingTarget: Boolean,
+    ) {
+        container.session.withClient(connectionId) { client ->
+            val remote = client as? RcloneRemote ?: error("当前连接不支持 rclone 文件操作")
+            remote.copyOrMove(
+                entries = item.entries,
+                destination = destination,
+                kind = item.kind,
+                onProgress = ::updatePasteProgress,
+                cancellation = cancellation,
+                allowExistingTarget = allowExistingTarget,
+            )
         }
     }
 

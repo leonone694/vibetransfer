@@ -3,7 +3,9 @@ package com.freeftp.app.engine
 import com.freeftp.core.RemoteFile
 import com.freeftp.core.Protocol
 import com.freeftp.core.Credentials
+import com.freeftp.core.SftpOptions
 import com.freeftp.core.ServerProfile
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -103,5 +105,25 @@ class RcloneFileOperationTest {
         assertEquals("vibetransfer_src:/", rcloneRemoteRoot(sftp, "vibetransfer_src"))
         assertEquals("vibetransfer_dst:Share/", rcloneRemoteRoot(smb, "vibetransfer_dst"))
         assertEquals("site:", rcloneRemoteRoot(sftp.copy(protocol = Protocol.CLOUD), "site"))
+    }
+
+    @Test
+    fun `sftp copy optimization enables concurrent writes while ftp is unchanged`() {
+        val sftp = ServerProfile(
+            id = "sftp",
+            name = "SFTP",
+            protocol = Protocol.SFTP,
+            host = "example.test",
+            credentials = Credentials.Password("user", "secret"),
+            sftpOptions = SftpOptions(concurrentWrites = false),
+        )
+        val ftp = sftp.copy(protocol = Protocol.FTP, port = 21)
+
+        assertTrue(needsSftpCopyOptimization(sftp))
+        assertTrue(optimizeSftpForCopy(sftp).sftpOptions.concurrentWrites)
+        val config = buildSiteConfig(optimizeSftpForCopy(sftp), { it }, { "host-key" })
+        assertEquals("false", config["DISABLE_CONCURRENT_WRITES"])
+        assertFalse(needsSftpCopyOptimization(ftp))
+        assertEquals(ftp, optimizeSftpForCopy(ftp))
     }
 }

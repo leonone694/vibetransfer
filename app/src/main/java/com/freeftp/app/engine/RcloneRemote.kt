@@ -186,6 +186,7 @@ class RcloneRemote(
         kind: RcloneCopyMoveKind,
         onProgress: (RcloneFileOperationProgress) -> Unit,
         cancellation: CancellationSignal = CancellationSignal(),
+        allowExistingTarget: Boolean = false,
     ) {
         cancellation.throwIfCancelled()
         val plans = planCopyMove(entries, destination)
@@ -195,7 +196,7 @@ class RcloneRemote(
         for (plan in plans) {
             requireWritable(plan.entry.path)
             requireWritable(plan.targetPath)
-            if (exists(plan.targetPath)) throw RemoteFileAlreadyExistsException(plan.targetPath)
+            if (!allowExistingTarget && exists(plan.targetPath)) throw RemoteFileAlreadyExistsException(plan.targetPath)
         }
         val endpoint = RcloneEndpoint(root)
         executeRcloneCopyMove(

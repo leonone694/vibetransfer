@@ -13,6 +13,7 @@ import java.net.URLEncoder
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -23,6 +24,7 @@ internal fun params(vararg items: Pair<String, Any>): JSONObject = JSONObject(ma
 
 class RcloneProcess(context: Context, private val hostKeys: SshHostKeys, private val globalProxy: () -> String) {
     private val executable = File(context.applicationInfo.nativeLibraryDir, "librclone.so").absolutePath
+    private val obscuredPasswords = ConcurrentHashMap<String, String>()
     private val directory = File(context.filesDir, "rclone").apply {
         mkdirs()
         listFiles { file -> file.name.startsWith("pair-") && file.name.endsWith(".conf") }
@@ -61,29 +63,38 @@ class RcloneProcess(context: Context, private val hostKeys: SshHostKeys, private
 
     internal fun cloudEnvironment(key: String) = mapOf("VIBE_CONFIG_KEY" to key)
 
-    internal fun pairedControl(source: ServerProfile, destination: ServerProfile): RclonePairControl {
+    internal fun pairedControl(
+        source: ServerProfile,
+        destination: ServerProfile,
+        optimizeDestinationSftpWrites: Boolean = false,
+    ): RclonePairControl {
         val sourceName = "vibetransfer_src"
         val destinationName = "vibetransfer_dst"
+        val destinationProfile = if (optimizeDestinationSftpWrites) {
+            optimizeSftpForCopy(destination)
+        } else {
+            destination
+        }
         val config = buildString {
             append(remoteConfigSection(sourceName, source))
-            append(remoteConfigSection(destinationName, destination))
+            append(remoteConfigSection(destinationName, destinationProfile))
         }
         val configFile = File(directory, "pair-${UUID.randomUUID()}.conf")
         configFile.writeText(config)
         runCatching { android.system.Os.chmod(configFile.absolutePath, 0x180) }
         try {
-            val environment = pairEnvironment(source, destination, sourceName, destinationName) +
+            val environment = pairEnvironment(source, destinationProfile, sourceName, destinationName) +
                 mapOf("VIBE_CONFIG_PATH" to configFile.absolutePath)
             val timeout = maxOf(
                 source.connectTimeoutMillis + source.dataTimeoutMillis,
-                destination.connectTimeoutMillis + destination.dataTimeoutMillis,
+                destinationProfile.connectTimeoutMillis + destinationProfile.dataTimeoutMillis,
             )
             val control = control(environment, serveFiles = false)
             return RclonePairControl(
                 control = control,
                 configFile = configFile,
                 source = RcloneEndpoint(rcloneRemoteRoot(source, sourceName)),
-                destination = RcloneEndpoint(rcloneRemoteRoot(destination, destinationName)),
+                destination = RcloneEndpoint(rcloneRemoteRoot(destinationProfile, destinationName)),
                 timeoutMillis = timeout,
             )
         } catch (e: Exception) {
@@ -162,7 +173,16 @@ class RcloneProcess(context: Context, private val hostKeys: SshHostKeys, private
         val password = UUID.randomUUID().toString()
         val child = start(
             environment + mapOf("RCLONE_RC_USER" to username, "RCLONE_RC_PASS" to password),
-            listOf("rcd", "--rc-addr", "127.0.0.1:0", "--log-level", "INFO") +
+            // Foreground copy/move otherwise inherits rclone's conservative 4-transfer,
+            // 16 MiB-buffer defaults. Eight transfers keep read-ahead bounded to 64 MiB.
+            listOf(
+                "rcd",
+                "--rc-addr", "127.0.0.1:0",
+                "--log-level", "INFO",
+                "--transfers", "8",
+                "--checkers", "16",
+                "--buffer-size", "8M",
+            ) +
                 if (serveFiles) listOf("--rc-serve") else emptyList(),
         )
         try {
@@ -197,9 +217,11 @@ class RcloneProcess(context: Context, private val hostKeys: SshHostKeys, private
     internal fun obscure(password: String): String {
         if (password.isEmpty()) return ""
         require(password.none { it == '\n' || it == '\r' }) { "rclone 密码不能包含换行" }
-        return start(emptyMap(), listOf("obscure", "-"), watch = false).use { child ->
-            child.process.outputStream.use { it.write("$password\n".toByteArray()) }
-            child.output().trimEnd()
+        return obscuredPasswords.getOrPut(password) {
+            start(emptyMap(), listOf("obscure", "-"), watch = false).use { child ->
+                child.process.outputStream.use { it.write("$password\n".toByteArray()) }
+                child.output().trimEnd()
+            }
         }
     }
 }

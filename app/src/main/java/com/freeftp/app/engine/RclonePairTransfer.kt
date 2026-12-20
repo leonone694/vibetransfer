@@ -22,15 +22,18 @@ internal class RclonePairControl(
         kind: RcloneCopyMoveKind,
         onProgress: (RcloneFileOperationProgress) -> Unit,
         cancellation: CancellationSignal = CancellationSignal(),
+        allowExistingTarget: Boolean = false,
     ) {
         cancellation.throwIfCancelled()
         val plans = planCrossServerCopyMove(entries, destinationPath)
         val destinationItem = call("operations/stat", destination.at(destinationPath)).optJSONObject("item")
         require(destinationItem?.optBoolean("IsDir") == true) { "目标位置不是文件夹：$destinationPath" }
-        for (plan in plans) {
-            cancellation.throwIfCancelled()
-            if (call("operations/stat", destination.at(plan.targetPath)).optJSONObject("item") != null) {
-                throw RemoteFileAlreadyExistsException(plan.targetPath)
+        if (!allowExistingTarget) {
+            for (plan in plans) {
+                cancellation.throwIfCancelled()
+                if (call("operations/stat", destination.at(plan.targetPath)).optJSONObject("item") != null) {
+                    throw RemoteFileAlreadyExistsException(plan.targetPath)
+                }
             }
         }
 
