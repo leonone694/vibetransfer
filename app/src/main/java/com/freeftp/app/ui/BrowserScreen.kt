@@ -30,14 +30,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -592,17 +590,14 @@ private fun FileActions(
             }
             DropdownMenuItem(
                 text = { Text("详细信息") }, onClick = { open = false; onDetails() },
-                leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
                 modifier = Modifier.testTag("menu-details"),
             )
             DropdownMenuItem(
                 text = { Text("复制") }, onClick = { open = false; onCopy() },
-                leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
                 modifier = Modifier.testTag("menu-copy"),
             )
             DropdownMenuItem(
                 text = { Text("移动") }, onClick = { open = false; onMove() },
-                leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null) },
                 modifier = Modifier.testTag("menu-move"),
             )
             DropdownMenuItem(
@@ -659,13 +654,11 @@ private fun SelectionBar(
                 DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
                     DropdownMenuItem(
                         text = { Text("复制所选") },
-                        leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
                         onClick = { showMore = false; onCopy() },
                         modifier = Modifier.testTag("copy-selected"),
                     )
                     DropdownMenuItem(
                         text = { Text("移动所选") },
-                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null) },
                         onClick = { showMore = false; onMove() },
                         modifier = Modifier.testTag("move-selected"),
                     )
