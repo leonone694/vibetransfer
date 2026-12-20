@@ -67,3 +67,17 @@ internal fun buildSiteConfig(
         }
     }
 }
+
+/** Renders one rclone INI section without allowing a value to escape onto another line. */
+internal fun renderRcloneConfigSection(remoteName: String, values: Map<String, String>): String = buildString {
+    require(remoteName.isNotBlank() && '[' !in remoteName && ']' !in remoteName && '\n' !in remoteName) {
+        "无效的 rclone remote 名称"
+    }
+    append('[').append(remoteName).append("]\n")
+    for ((key, value) in values) {
+        append(key.lowercase()).append(" = ")
+            .append(value.replace("\r", "").replace("\n", "\\n"))
+            .append('\n')
+    }
+    append('\n')
+}

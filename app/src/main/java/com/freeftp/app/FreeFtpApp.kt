@@ -40,6 +40,8 @@ class AppContainer(context: Context) {
 
     /** Where downloads land, and how to build a destination for each file. */
     val downloads: DownloadLocationStore = DownloadLocationStore(context)
+
+    val clipboard = FileClipboardStore()
 }
 
 class FreeFtpApp : Application() {

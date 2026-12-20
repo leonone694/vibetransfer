@@ -1,6 +1,7 @@
 package com.freeftp.app.engine
 
 import android.content.Context
+import com.freeftp.core.Credentials
 import com.freeftp.core.Protocol
 import com.freeftp.core.ServerProfile
 import java.io.Closeable
@@ -22,7 +23,11 @@ internal fun params(vararg items: Pair<String, Any>): JSONObject = JSONObject(ma
 
 class RcloneProcess(context: Context, private val hostKeys: SshHostKeys, private val globalProxy: () -> String) {
     private val executable = File(context.applicationInfo.nativeLibraryDir, "librclone.so").absolutePath
-    private val directory = File(context.filesDir, "rclone").apply { mkdirs() }
+    private val directory = File(context.filesDir, "rclone").apply {
+        mkdirs()
+        listFiles { file -> file.name.startsWith("pair-") && file.name.endsWith(".conf") }
+            ?.forEach { it.delete() }
+    }
     val version: String by lazy { start(emptyMap(), listOf("version")).use { it.output() }.lineSequence().first() }
 
     fun proxy(choice: String) = com.freeftp.core.NetworkProxy.resolve(choice, globalProxy())
@@ -56,6 +61,102 @@ class RcloneProcess(context: Context, private val hostKeys: SshHostKeys, private
 
     internal fun cloudEnvironment(key: String) = mapOf("VIBE_CONFIG_KEY" to key)
 
+    internal fun pairedControl(source: ServerProfile, destination: ServerProfile): RclonePairControl {
+        val sourceName = "vibetransfer_src"
+        val destinationName = "vibetransfer_dst"
+        val config = buildString {
+            append(remoteConfigSection(sourceName, source))
+            append(remoteConfigSection(destinationName, destination))
+        }
+        val configFile = File(directory, "pair-${UUID.randomUUID()}.conf")
+        configFile.writeText(config)
+        runCatching { android.system.Os.chmod(configFile.absolutePath, 0x180) }
+        try {
+            val environment = pairEnvironment(source, destination, sourceName, destinationName) +
+                mapOf("VIBE_CONFIG_PATH" to configFile.absolutePath)
+            val timeout = maxOf(
+                source.connectTimeoutMillis + source.dataTimeoutMillis,
+                destination.connectTimeoutMillis + destination.dataTimeoutMillis,
+            )
+            val control = control(environment, serveFiles = false)
+            return RclonePairControl(
+                control = control,
+                configFile = configFile,
+                source = RcloneEndpoint(rcloneRemoteRoot(source, sourceName)),
+                destination = RcloneEndpoint(rcloneRemoteRoot(destination, destinationName)),
+                timeoutMillis = timeout,
+            )
+        } catch (e: Exception) {
+            configFile.delete()
+            throw e
+        }
+    }
+
+    private fun remoteConfigSection(remoteName: String, profile: ServerProfile): String {
+        val values = if (profile.protocol == Protocol.CLOUD) {
+            val key = (profile.credentials as? Credentials.Password)?.password
+                ?: error("云存储配置缺失，请重新授权")
+            check(cloudFile(key).isFile) { "云存储配置缺失，请重新授权" }
+            control(cloudEnvironment(key), serveFiles = false).use { control ->
+                val response = control.call("config/get", params("name" to "site"))
+                buildMap {
+                    for (key in response.keys()) {
+                        val value = response.opt(key)
+                        if (value is String) put(key, value)
+                    }
+                }
+            }
+        } else {
+            buildSiteConfig(profile, ::obscure) { hostKeys.publicKey(profile) }
+        }
+        return renderRcloneConfigSection(remoteName, values)
+    }
+
+    private fun pairEnvironment(
+        source: ServerProfile,
+        destination: ServerProfile,
+        sourceName: String,
+        destinationName: String,
+    ): Map<String, String> = buildMap {
+        put("RCLONE_CONTIMEOUT", "${maxOf(source.connectTimeoutMillis, destination.connectTimeoutMillis)}ms")
+        put("RCLONE_TIMEOUT", "${maxOf(source.dataTimeoutMillis, destination.dataTimeoutMillis)}ms")
+        put("RCLONE_LOW_LEVEL_RETRIES", maxOf(source.lowLevelRetries, destination.lowLevelRetries).toString())
+
+        val remotes = listOf(sourceName to source, destinationName to destination)
+        for ((name, profile) in remotes) {
+            val endpoint = proxy(profile.networkProxy)
+            if (endpoint.isNotEmpty() && (profile.protocol.isFtpFamily || profile.protocol == Protocol.SFTP)) {
+                put("RCLONE_CONFIG_${name.uppercase()}_SOCKS_PROXY", endpoint)
+            }
+        }
+
+        val httpRemotes = remotes.filter {
+            it.second.protocol == Protocol.WEBDAV || it.second.protocol == Protocol.CLOUD
+        }
+        val httpProxies = httpRemotes.map { proxy(it.second.networkProxy) }.distinct()
+        check(httpProxies.size <= 1) { "跨服务器操作要求两个 HTTP 站点的代理设置一致" }
+        if (httpProxies.singleOrNull()?.isNotEmpty() == true) {
+            val endpoint = httpProxies.single()
+            put("HTTP_PROXY", "socks5://$endpoint")
+            put("HTTPS_PROXY", "socks5://$endpoint")
+        }
+
+        val smbProxies = remotes.filter { it.second.protocol == Protocol.SMB }
+            .map { proxy(it.second.networkProxy) }.distinct()
+        check(smbProxies.size <= 1) { "跨服务器操作要求两个 SMB 站点的代理设置一致" }
+        if (smbProxies.singleOrNull()?.isNotEmpty() == true) {
+            put("VIBE_SMB_SOCKS", smbProxies.single())
+        }
+
+        val certificateModes = httpRemotes.map {
+            it.second.protocol == Protocol.WEBDAV && it.second.trustAllCertificates
+        }.distinct()
+        check(certificateModes.size <= 1) { "跨服务器操作要求两个 HTTP 站点的证书校验设置一致" }
+        if (certificateModes.singleOrNull() == true) {
+            put("RCLONE_NO_CHECK_CERTIFICATE", "true")
+        }
+    }
+
     fun control(environment: Map<String, String>, serveFiles: Boolean = false, attempt: com.freeftp.app.ConnectionAttempt? = null): RcloneControl {
         val username = UUID.randomUUID().toString()
         val password = UUID.randomUUID().toString()
@@ -77,8 +178,11 @@ class RcloneProcess(context: Context, private val hostKeys: SshHostKeys, private
 
     fun start(environment: Map<String, String>, arguments: List<String>, watch: Boolean = true): RcloneChild {
         check(File(executable).canExecute()) { "这个 APK 缺少适合此设备的 rclone 引擎" }
+        val configPath = environment["VIBE_CONFIG_PATH"]
+            ?: environment["VIBE_CONFIG_KEY"]?.let { cloudFile(it).absolutePath }
+            ?: "/dev/null"
         val builder = ProcessBuilder(
-            listOf(executable, "--config", environment["VIBE_CONFIG_KEY"]?.let { cloudFile(it).absolutePath } ?: "/dev/null", "--cache-dir", directory.absolutePath,
+            listOf(executable, "--config", configPath, "--cache-dir", directory.absolutePath,
                 "--retries", "1") + arguments,
         ).directory(directory)
         builder.environment().apply {

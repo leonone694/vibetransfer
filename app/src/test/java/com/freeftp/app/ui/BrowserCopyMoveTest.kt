@@ -37,4 +37,14 @@ class BrowserCopyMoveTest {
     fun `a completion callback cannot push the bar past full`() {
         assertEquals(1f, progress(completedBytes = 120, totalBytes = 100).progressFraction)
     }
+
+    @Test
+    fun `a cancelled operation finishes without reporting success`() {
+        val cancelled = progress(completedBytes = 50, totalBytes = 100, finished = true)
+            .copy(cancelled = true)
+
+        assertEquals(true, cancelled.finished)
+        assertEquals(false, cancelled.succeeded)
+        assertEquals(true, cancelled.cancelled)
+    }
 }

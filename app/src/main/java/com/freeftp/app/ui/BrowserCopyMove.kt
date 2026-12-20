@@ -1,17 +1,6 @@
 package com.freeftp.app.ui
 
 import com.freeftp.app.engine.RcloneCopyMoveKind
-import com.freeftp.core.RemoteFile
-
-/** The destination picker shown before a copy or move starts. */
-data class DestinationPickerState(
-    val kind: RcloneCopyMoveKind,
-    val entries: List<RemoteFile>,
-    val path: String,
-    val directories: List<RemoteFile> = emptyList(),
-    val loading: Boolean = false,
-    val error: String? = null,
-)
 
 /** Live state of the copy/move progress dialog. */
 data class CopyMoveProgressState(
@@ -26,6 +15,8 @@ data class CopyMoveProgressState(
     val etaSeconds: Long? = null,
     val finished: Boolean = false,
     val succeeded: Boolean = false,
+    val cancelled: Boolean = false,
+    val cancelling: Boolean = false,
     val error: String? = null,
 ) {
     /** Null means the total is not known yet and the bar should animate indefinitely. */

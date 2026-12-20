@@ -12,11 +12,9 @@ import com.freeftp.core.RemotePath
 import com.freeftp.core.ServerProfile
 import com.freeftp.core.UnsupportedFeatureException
 import com.freeftp.core.sortedForDisplay
-import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.time.Instant
-import java.util.UUID
 import org.json.JSONObject
 
 class RcloneRemote(
@@ -33,11 +31,7 @@ class RcloneRemote(
     }
     private var control: RcloneControl? = null
 
-    val root: String get() = when (profile.protocol) {
-        Protocol.SMB -> if (profile.browsesSmbShares) "site:" else "site:${profile.smbShare}/"
-        Protocol.WEBDAV, Protocol.CLOUD -> "site:"
-        else -> "site:/"
-    }
+    val root: String get() = rcloneRemoteRoot(profile, "site")
 
     override val protocol get() = profile.protocol
     override val isConnected get() = control != null
@@ -191,7 +185,9 @@ class RcloneRemote(
         destination: String,
         kind: RcloneCopyMoveKind,
         onProgress: (RcloneFileOperationProgress) -> Unit,
+        cancellation: CancellationSignal = CancellationSignal(),
     ) {
+        cancellation.throwIfCancelled()
         val plans = planCopyMove(entries, destination)
         requireWritable(destination)
         val destinationEntry = stat(destination)
@@ -201,128 +197,21 @@ class RcloneRemote(
             requireWritable(plan.targetPath)
             if (exists(plan.targetPath)) throw RemoteFileAlreadyExistsException(plan.targetPath)
         }
-
-        val group = "vibetransfer-${kind.name.lowercase()}-${UUID.randomUUID()}"
-        val groupArgs = params("group" to group)
-        val label = if (kind == RcloneCopyMoveKind.COPY) "复制" else "移动"
-        try {
-            plans.forEachIndexed { index, plan ->
-                // rclone sync/copy and sync/move copy a directory's contents and do not
-                // create an empty destination root, so create the target folder first.
-                if (plan.entry.isDirectory) makeDirectories(plan.targetPath)
-                val jobId = startCopyMoveJob(plan, kind, group)
-                var latest = RcloneFileOperationProgress(
-                    completedBytes = 0L,
-                    totalBytes = 0L,
-                    completedEntries = index,
-                    totalEntries = plans.size,
-                    currentEntry = plan.entry.name,
-                )
-                onProgress(latest)
-
-                while (true) {
-                    val status = rc("job/status", params("jobid" to jobId))
-                    val stats = runCatching { rc("core/stats", params("group" to group, "short" to true)) }.getOrNull()
-                    if (stats != null) {
-                        latest = progressSnapshot(stats, index, plans.size, plan.entry.name)
-                        onProgress(latest)
-                    }
-                    if (status.optBoolean("finished")) {
-                        if (!status.optBoolean("success")) {
-                            val detail = status.optString("error").trim().ifBlank { "rclone 作业失败" }
-                            throw IOException("$label ${plan.entry.name} 失败：${detail.take(1000)}")
-                        }
-                        break
-                    }
-                    Thread.sleep(PROGRESS_POLL_MILLIS)
-                }
-
-                // rclone sync/move leaves the source root directory behind even with
-                // deleteEmptySrcDirs enabled. Remove it only when it is actually empty.
-                if (kind == RcloneCopyMoveKind.MOVE && plan.entry.isDirectory && exists(plan.entry.path)) {
-                    runCatching { removeDirectory(plan.entry.path) }
-                }
-                onProgress(latest.copy(completedEntries = index + 1))
-            }
-
-            val finalStats = runCatching { rc("core/stats", params("group" to group, "short" to true)) }.getOrNull()
-            val finalProgress = finalStats?.let {
-                progressSnapshot(it, plans.size, plans.size, currentEntry = null)
-            } ?: RcloneFileOperationProgress(0, 0, plans.size, plans.size, null)
-            onProgress(
-                finalProgress.copy(
-                    completedBytes = maxOf(finalProgress.completedBytes, finalProgress.totalBytes),
-                    totalBytes = maxOf(finalProgress.completedBytes, finalProgress.totalBytes),
-                    completedEntries = plans.size,
-                    totalEntries = plans.size,
-                    currentEntry = null,
-                    speedBytesPerSecond = 0L,
-                    etaSeconds = 0L,
-                )
-            )
-        } catch (e: Exception) {
-            runCatching { rc("job/stopgroup", groupArgs) }
-            throw e
-        } finally {
-            runCatching { rc("core/stats-delete", groupArgs) }
-        }
-    }
-
-    private fun startCopyMoveJob(plan: CopyMoveTarget, kind: RcloneCopyMoveKind, group: String): Long {
-        val response = if (plan.entry.isDirectory) {
-            val arguments = params(
-                "srcFs" to operand(plan.entry.path),
-                "dstFs" to operand(plan.targetPath),
-                "createEmptySrcDirs" to true,
-                "_async" to true,
-                "_group" to group,
-            )
-            if (kind == RcloneCopyMoveKind.MOVE) arguments.put("deleteEmptySrcDirs", true)
-            rc(
-                if (kind == RcloneCopyMoveKind.COPY) "sync/copy" else "sync/move",
-                arguments,
-            )
-        } else {
-            rc(
-                if (kind == RcloneCopyMoveKind.COPY) "operations/copyfile" else "operations/movefile",
-                params(
-                    "srcFs" to root,
-                    "srcRemote" to relative(plan.entry.path),
-                    "dstFs" to root,
-                    "dstRemote" to relative(plan.targetPath),
-                    "_async" to true,
-                    "_group" to group,
-                ),
-            )
-        }
-        return response.optLong("jobid").takeIf { it > 0 }
-            ?: throw IOException("rclone 未返回有效的作业编号")
-    }
-
-    private fun progressSnapshot(
-        stats: JSONObject,
-        completedEntries: Int,
-        totalEntries: Int,
-        currentEntry: String?,
-    ): RcloneFileOperationProgress {
-        val bytes = maxOf(
-            stats.optLong("bytes", 0L),
-            stats.optLong("serverSideCopyBytes", 0L),
-            stats.optLong("serverSideMoveBytes", 0L),
-        ).coerceAtLeast(0L)
-        val total = maxOf(stats.optLong("totalBytes", 0L), bytes).coerceAtLeast(0L)
-        val speed = stats.optDouble("speed", 0.0)
-            .takeIf { it.isFinite() && it > 0 }?.toLong() ?: 0L
-        val eta = if (stats.isNull("eta")) null else stats.optDouble("eta", Double.NaN)
-            .takeIf { it.isFinite() && it >= 0 }?.toLong()
-        return RcloneFileOperationProgress(
-            completedBytes = bytes,
-            totalBytes = total,
-            completedEntries = completedEntries,
-            totalEntries = totalEntries,
-            currentEntry = currentEntry,
-            speedBytesPerSecond = speed,
-            etaSeconds = eta,
+        val endpoint = RcloneEndpoint(root)
+        executeRcloneCopyMove(
+            channel = RcloneTransferChannel(
+                rc = { method, arguments -> rc(method, arguments) },
+                source = endpoint,
+                destination = endpoint,
+            ),
+            plans = plans,
+            kind = kind,
+            ensureTargetDirectory = { plan -> makeDirectories(plan.targetPath) },
+            removeMovedDirectory = { path ->
+                if (exists(path)) removeDirectory(path)
+            },
+            onProgress = onProgress,
+            cancellation = cancellation,
         )
     }
 
@@ -385,8 +274,6 @@ class RcloneRemote(
     private fun operand(path: String) = root + relative(path)
 
     companion object {
-        private const val PROGRESS_POLL_MILLIS = 350L
-
         fun relative(path: String) = RemotePath.normalize(path).trimStart('/')
     }
 }

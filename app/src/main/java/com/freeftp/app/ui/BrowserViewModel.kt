@@ -9,7 +9,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.freeftp.app.AppContainer
+import com.freeftp.app.FileClipboard
 import com.freeftp.app.engine.RcloneCopyMoveKind
+import com.freeftp.app.engine.RcloneFileOperationProgress
 import com.freeftp.app.engine.RcloneRemote
 import com.freeftp.app.engine.copyMoveDestinationProblem
 import com.freeftp.app.settings.AppSettings
@@ -17,8 +19,10 @@ import com.freeftp.app.settings.BrowserLayout
 import com.freeftp.app.settings.BrowserSort
 import com.freeftp.core.RemoteFileOrdering
 import com.freeftp.core.RemoteFile
+import com.freeftp.core.RemoteFileAlreadyExistsException
 import com.freeftp.core.RemotePath
-import com.freeftp.core.sortedForDisplay
+import com.freeftp.core.CancellationSignal
+import com.freeftp.core.TransferCancelledException
 import com.freeftp.core.bulk.BulkTransferPolicy
 import com.freeftp.core.bulk.RemoteTreeScan
 import com.freeftp.core.bulk.ScannedFile
@@ -63,7 +67,6 @@ data class BrowserState(
     val folderUpload: FolderUpload? = null,
     val details: RemoteEntryDetails? = null,
     val selectionSummary: SelectionSizeSummary? = null,
-    val destinationPicker: DestinationPickerState? = null,
     val copyMoveProgress: CopyMoveProgressState? = null,
 ) {
     val showingShares get() = browsesSmbShares && path == RemotePath.ROOT
@@ -81,9 +84,10 @@ class BrowserViewModel(private val container: AppContainer) : ViewModel() {
 
     val transfers = container.session.transfers
     val preferences = container.settings.settings
+    val clipboard = container.clipboard.state
     private var directoryEntries = emptyList<RemoteFile>()
     private var pendingLoad: Job? = null
-    private var destinationLoad: Job? = null
+    private var activePasteCancel: CancellationSignal? = null
 
     init {
         if (profile == null) {
@@ -134,7 +138,6 @@ class BrowserViewModel(private val container: AppContainer) : ViewModel() {
             selected = emptySet(),
             details = null,
             selectionSummary = null,
-            destinationPicker = null,
         )
         pendingLoad = viewModelScope.launch {
             try {
@@ -259,133 +262,95 @@ class BrowserViewModel(private val container: AppContainer) : ViewModel() {
 
     // ---------------------------------------------------------------- copy / move
 
-    fun copy(entry: RemoteFile) = openCopyMovePicker(RcloneCopyMoveKind.COPY, listOf(entry))
+    fun copy(entry: RemoteFile) = stageForPaste(RcloneCopyMoveKind.COPY, listOf(entry))
 
-    fun move(entry: RemoteFile) = openCopyMovePicker(RcloneCopyMoveKind.MOVE, listOf(entry))
+    fun move(entry: RemoteFile) = stageForPaste(RcloneCopyMoveKind.MOVE, listOf(entry))
 
-    fun copySelected() = openCopyMovePicker(RcloneCopyMoveKind.COPY, _state.value.selectedEntries)
+    fun copySelected() = stageForPaste(RcloneCopyMoveKind.COPY, _state.value.selectedEntries)
 
-    fun moveSelected() = openCopyMovePicker(RcloneCopyMoveKind.MOVE, _state.value.selectedEntries)
+    fun moveSelected() = stageForPaste(RcloneCopyMoveKind.MOVE, _state.value.selectedEntries)
 
-    private fun openCopyMovePicker(kind: RcloneCopyMoveKind, entries: List<RemoteFile>) {
+    private fun stageForPaste(kind: RcloneCopyMoveKind, entries: List<RemoteFile>) {
         if (entries.isEmpty()) return
-        val current = _state.value.path
-        val destination = if (current == RemotePath.ROOT) current else RemotePath.parent(current)
-        _state.value = _state.value.copy(
-            selectionSummary = null,
-            destinationPicker = DestinationPickerState(
+        val source = profile ?: return
+        container.clipboard.put(
+            FileClipboard(
+                sourceProfileId = source.id,
+                sourceProfileName = source.name,
                 kind = kind,
-                entries = entries,
-                path = destination,
-                loading = true,
-            ),
-        )
-        loadDestinationDirectories(destination)
-    }
-
-    fun openDestination(path: String) {
-        val picker = _state.value.destinationPicker ?: return
-        if (picker.loading || picker.path == path) return
-        _state.value = _state.value.copy(
-            destinationPicker = picker.copy(path = path, directories = emptyList(), loading = true, error = null),
-        )
-        loadDestinationDirectories(path)
-    }
-
-    fun navigateDestinationUp() {
-        val picker = _state.value.destinationPicker ?: return
-        if (picker.path == RemotePath.ROOT || picker.loading) return
-        openDestination(RemotePath.parent(picker.path))
-    }
-
-    fun dismissDestinationPicker() {
-        destinationLoad?.cancel()
-        _state.value = _state.value.copy(destinationPicker = null)
-    }
-
-    private fun loadDestinationDirectories(path: String) {
-        destinationLoad?.cancel()
-        destinationLoad = viewModelScope.launch {
-            try {
-                val directories = withContext(Dispatchers.IO) {
-                    container.session.withClient(connectionId) { client ->
-                        client.list(path).filter { it.isDirectory }.sortedForDisplay()
-                    }
-                }
-                val picker = _state.value.destinationPicker
-                if (picker?.path == path) {
-                    _state.value = _state.value.copy(
-                        destinationPicker = picker.copy(
-                            directories = directories,
-                            loading = false,
-                            error = null,
-                        ),
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val picker = _state.value.destinationPicker
-                if (picker?.path == path) {
-                    _state.value = _state.value.copy(
-                        destinationPicker = picker.copy(
-                            directories = emptyList(),
-                            loading = false,
-                            error = e.message ?: "无法读取目标文件夹",
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    fun confirmDestination() {
-        val picker = _state.value.destinationPicker ?: return
-        if (picker.loading || picker.error != null) return
-        val problem = copyMoveDestinationProblem(picker.entries, picker.path)
-        if (problem != null) {
-            _state.value = _state.value.copy(
-                destinationPicker = picker.copy(error = problem),
+                entries = entries.toList(),
             )
+        )
+        _state.value = _state.value.copy(
+            selected = emptySet(),
+            selectionSummary = null,
+            notice = "待粘贴：${entries.size} 项",
+        )
+    }
+
+    fun paste() {
+        val item = container.clipboard.current ?: return
+        val destinationProfile = profile ?: return
+        if (_state.value.copyMoveProgress?.finished == false) return
+        val sourceProfile = container.profiles.find(item.sourceProfileId)
+        if (sourceProfile == null) {
+            _state.value = _state.value.copy(error = "源站点不存在")
             return
         }
+        val destination = _state.value.path
+        val crossServer = sourceProfile.id != destinationProfile.id
+        if (!crossServer) {
+            copyMoveDestinationProblem(item.entries, destination)?.let { problem ->
+                _state.value = _state.value.copy(error = problem)
+                return
+            }
+        }
 
-        destinationLoad?.cancel()
+        val cancellation = CancellationSignal()
+        activePasteCancel = cancellation
         _state.value = _state.value.copy(
-            destinationPicker = null,
             selectionSummary = null,
             copyMoveProgress = CopyMoveProgressState(
-                kind = picker.kind,
-                destination = picker.path,
-                totalEntries = picker.entries.size,
-                currentEntry = picker.entries.first().name,
+                kind = item.kind,
+                destination = if (crossServer) "${destinationProfile.name} · $destination" else destination,
+                totalEntries = item.entries.size,
+                currentEntry = item.entries.first().name,
             ),
         )
 
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    container.session.withClient(connectionId) { client ->
-                        val remote = client as? RcloneRemote
-                            ?: error("当前连接不支持 rclone 文件操作")
-                        remote.copyOrMove(picker.entries, picker.path, picker.kind) { progress ->
-                            _state.update { current ->
-                                val active = current.copyMoveProgress ?: return@update current
-                                current.copy(
-                                    copyMoveProgress = active.copy(
-                                        completedBytes = maxOf(active.completedBytes, progress.completedBytes),
-                                        totalBytes = maxOf(
-                                            active.totalBytes,
-                                            progress.totalBytes,
-                                            progress.completedBytes,
-                                        ),
-                                        completedEntries = maxOf(active.completedEntries, progress.completedEntries),
-                                        currentEntry = progress.currentEntry ?: active.currentEntry,
-                                        speedBytesPerSecond = progress.speedBytesPerSecond,
-                                        etaSeconds = progress.etaSeconds,
-                                    ),
-                                )
+                    cancellation.throwIfCancelled()
+                    if (crossServer) {
+                        container.session.withClient(connectionId) { client ->
+                            cancellation.throwIfCancelled()
+                            for (entry in item.entries) {
+                                val target = RemotePath.join(destination, entry.name)
+                                if (client.exists(target)) throw RemoteFileAlreadyExistsException(target)
                             }
+                        }
+                        cancellation.throwIfCancelled()
+                        container.rclone.pairedControl(sourceProfile, destinationProfile).use { pair ->
+                            pair.copyOrMove(
+                                entries = item.entries,
+                                destinationPath = destination,
+                                kind = item.kind,
+                                onProgress = ::updatePasteProgress,
+                                cancellation = cancellation,
+                            )
+                        }
+                    } else {
+                        container.session.withClient(connectionId) { client ->
+                            val remote = client as? RcloneRemote
+                                ?: error("当前连接不支持 rclone 文件操作")
+                            remote.copyOrMove(
+                                entries = item.entries,
+                                destination = destination,
+                                kind = item.kind,
+                                onProgress = ::updatePasteProgress,
+                                cancellation = cancellation,
+                            )
                         }
                     }
                 }
@@ -404,7 +369,23 @@ class BrowserViewModel(private val container: AppContainer) : ViewModel() {
                         ),
                     )
                 }
+                container.clipboard.clear()
                 load(_state.value.path)
+            } catch (e: TransferCancelledException) {
+                _state.update { current ->
+                    val active = current.copyMoveProgress ?: return@update current
+                    current.copy(
+                        copyMoveProgress = active.copy(
+                            finished = true,
+                            succeeded = false,
+                            cancelled = true,
+                            cancelling = false,
+                            speedBytesPerSecond = 0L,
+                            etaSeconds = 0L,
+                            error = null,
+                        ),
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -414,14 +395,45 @@ class BrowserViewModel(private val container: AppContainer) : ViewModel() {
                         copyMoveProgress = active.copy(
                             finished = true,
                             succeeded = false,
+                            cancelling = false,
                             speedBytesPerSecond = 0L,
                             etaSeconds = 0L,
                             error = e.message?.take(1000) ?: "复制或移动失败",
                         ),
                     )
                 }
+            } finally {
+                if (activePasteCancel === cancellation) activePasteCancel = null
             }
         }
+    }
+
+    private fun updatePasteProgress(progress: RcloneFileOperationProgress) {
+        _state.update { current ->
+            val active = current.copyMoveProgress ?: return@update current
+            current.copy(
+                copyMoveProgress = active.copy(
+                    completedBytes = maxOf(active.completedBytes, progress.completedBytes),
+                    totalBytes = maxOf(active.totalBytes, progress.totalBytes, progress.completedBytes),
+                    completedEntries = maxOf(active.completedEntries, progress.completedEntries),
+                    currentEntry = progress.currentEntry ?: active.currentEntry,
+                    speedBytesPerSecond = progress.speedBytesPerSecond,
+                    etaSeconds = progress.etaSeconds,
+                ),
+            )
+        }
+    }
+
+    fun cancelPaste() {
+        val cancellation = activePasteCancel ?: return
+        val active = _state.value.copyMoveProgress ?: return
+        if (active.finished || active.cancelling) return
+        _state.update { current ->
+            current.copy(
+                copyMoveProgress = current.copyMoveProgress?.copy(cancelling = true),
+            )
+        }
+        cancellation.cancel()
     }
 
     fun dismissCopyMoveProgress() {

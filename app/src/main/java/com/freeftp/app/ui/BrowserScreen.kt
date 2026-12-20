@@ -5,7 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,7 +30,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
@@ -42,7 +39,6 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapVert
@@ -83,7 +79,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.freeftp.app.engine.RcloneCopyMoveKind
-import com.freeftp.app.engine.copyMoveDestinationProblem
 import com.freeftp.core.RemoteFile
 import com.freeftp.core.RemotePath
 import com.freeftp.core.permissionsToString
@@ -106,6 +101,7 @@ fun BrowserScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val transfers by viewModel.transfers.transfers.collectAsStateWithLifecycle()
+    val clipboard by viewModel.clipboard.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbars = remember { SnackbarHostState() }
 
@@ -223,6 +219,15 @@ fun BrowserScreen(
                                     viewModel.useCurrentFolderAsStart()
                                 },
                                 modifier = Modifier.testTag("menu-start-folder"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("粘贴") },
+                                enabled = clipboard != null && !state.showingShares && !state.loading,
+                                onClick = {
+                                    showOverflow = false
+                                    viewModel.paste()
+                                },
+                                modifier = Modifier.testTag("menu-paste"),
                             )
                             DropdownMenuItem(
                                 text = { Text("下载当前目录内容") },
@@ -403,11 +408,12 @@ fun BrowserScreen(
     state.selectionSummary?.let { summary ->
         SelectionSizeDialog(summary, viewModel::dismissSelectionSummary)
     }
-    state.destinationPicker?.let { picker ->
-        DestinationPickerDialog(picker, viewModel)
-    }
     state.copyMoveProgress?.let { progress ->
-        CopyMoveProgressDialog(progress, viewModel::dismissCopyMoveProgress)
+        CopyMoveProgressDialog(
+            progress = progress,
+            onDismiss = viewModel::dismissCopyMoveProgress,
+            onCancel = viewModel::cancelPaste,
+        )
     }
 
     state.error?.let { message ->
@@ -675,103 +681,15 @@ private fun SelectionBar(
 }
 
 @Composable
-private fun DestinationPickerDialog(picker: DestinationPickerState, viewModel: BrowserViewModel) {
-    val kindLabel = if (picker.kind == RcloneCopyMoveKind.COPY) "复制" else "移动"
-    val problem = copyMoveDestinationProblem(picker.entries, picker.path)
-    AlertDialog(
-        onDismissRequest = viewModel::dismissDestinationPicker,
-        title = { Text("${kindLabel}到…") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("已选 ${picker.entries.size} 个项目")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = viewModel::navigateDestinationUp,
-                        enabled = picker.path != RemotePath.ROOT && !picker.loading,
-                        modifier = Modifier.testTag("destination-up"),
-                    ) {
-                        Icon(Icons.Filled.ArrowUpward, contentDescription = "上一级")
-                    }
-                    Text(
-                        picker.path,
-                        modifier = Modifier.weight(1f).testTag("destination-path"),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-                if (picker.loading) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth().testTag("destination-loading"))
-                } else if (picker.error != null) {
-                    Text(
-                        picker.error,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.testTag("destination-error"),
-                    )
-                } else if (picker.directories.isEmpty()) {
-                    Box(
-                        Modifier.fillMaxWidth().heightIn(min = 64.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            "没有子文件夹",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.testTag("destination-empty"),
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).testTag("destination-list"),
-                    ) {
-                        items(picker.directories, key = { it.path }) { directory ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable { viewModel.openDestination(directory.path) }
-                                    .padding(vertical = 10.dp)
-                                    .testTag("destination-${directory.name}"),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    Icons.Filled.Folder,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                                Text(
-                                    directory.name,
-                                    modifier = Modifier.weight(1f).padding(start = 12.dp),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
-                            }
-                        }
-                    }
-                }
-                problem?.let {
-                    Text(
-                        it,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.testTag("destination-problem"),
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = viewModel::confirmDestination,
-                enabled = !picker.loading && picker.error == null && problem == null,
-                modifier = Modifier.testTag("destination-confirm"),
-            ) { Text("${kindLabel}到这里") }
-        },
-        dismissButton = {
-            TextButton(onClick = viewModel::dismissDestinationPicker) { Text("取消") }
-        },
-    )
-}
-
-@Composable
-private fun CopyMoveProgressDialog(progress: CopyMoveProgressState, onDismiss: () -> Unit) {
+private fun CopyMoveProgressDialog(
+    progress: CopyMoveProgressState,
+    onDismiss: () -> Unit,
+    onCancel: () -> Unit,
+) {
     val kindLabel = if (progress.kind == RcloneCopyMoveKind.COPY) "复制" else "移动"
     val title = when {
         progress.finished && progress.succeeded -> "${kindLabel}完成"
+        progress.finished && progress.cancelled -> "已取消"
         progress.finished -> "${kindLabel}失败"
         else -> "正在${kindLabel}…"
     }
@@ -824,6 +742,11 @@ private fun CopyMoveProgressDialog(progress: CopyMoveProgressState, onDismiss: (
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                } else if (progress.cancelled) {
+                    Text(
+                        "已取消",
+                        modifier = Modifier.testTag("copy-move-cancelled"),
+                    )
                 } else if (progress.error != null) {
                     Text(
                         progress.error,
@@ -842,6 +765,14 @@ private fun CopyMoveProgressDialog(progress: CopyMoveProgressState, onDismiss: (
             if (progress.finished) {
                 TextButton(onClick = onDismiss, modifier = Modifier.testTag("copy-move-close")) {
                     Text("关闭")
+                }
+            } else {
+                TextButton(
+                    onClick = onCancel,
+                    enabled = !progress.cancelling,
+                    modifier = Modifier.testTag("copy-move-cancel"),
+                ) {
+                    Text(if (progress.cancelling) "正在取消…" else "取消")
                 }
             }
         },
