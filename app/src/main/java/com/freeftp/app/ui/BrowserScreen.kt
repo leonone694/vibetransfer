@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,17 +30,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapVert
@@ -78,6 +84,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.freeftp.app.engine.RcloneCopyMoveKind
+import com.freeftp.app.engine.copyMoveDestinationProblem
 import com.freeftp.core.RemoteFile
 import com.freeftp.core.RemotePath
 import com.freeftp.core.permissionsToString
@@ -154,6 +162,8 @@ fun BrowserScreen(
                     onSelectAll = viewModel::selectAll,
                     onViewSize = viewModel::viewSelectionSize,
                     onDownload = viewModel::downloadSelected,
+                    onCopy = viewModel::copySelected,
+                    onMove = viewModel::moveSelected,
                     onDelete = viewModel::deleteSelected,
                 )
                 return@Scaffold
@@ -336,6 +346,8 @@ fun BrowserScreen(
                         onToggleSelected = { viewModel.toggleSelection(entry) },
                         onDownload = { viewModel.download(entry) },
                         onDetails = { viewModel.viewDetails(entry) },
+                        onCopy = { viewModel.copy(entry) },
+                        onMove = { viewModel.move(entry) },
                         onRename = { renaming = entry },
                         onDelete = { deleting = entry },
                     )
@@ -392,6 +404,12 @@ fun BrowserScreen(
     state.details?.let { details -> EntryDetailsDialog(details, viewModel::dismissDetails) }
     state.selectionSummary?.let { summary ->
         SelectionSizeDialog(summary, viewModel::dismissSelectionSummary)
+    }
+    state.destinationPicker?.let { picker ->
+        DestinationPickerDialog(picker, viewModel)
+    }
+    state.copyMoveProgress?.let { progress ->
+        CopyMoveProgressDialog(progress, viewModel::dismissCopyMoveProgress)
     }
 
     state.error?.let { message ->
@@ -472,6 +490,8 @@ private fun BrowserFileItem(
     onToggleSelected: () -> Unit,
     onDownload: () -> Unit,
     onDetails: () -> Unit,
+    onCopy: () -> Unit,
+    onMove: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -499,7 +519,9 @@ private fun BrowserFileItem(
                 modifier = Modifier.testTag("check-${entry.name}"),
             )
         } else {
-            if (!showingShares) FileActions(entry, onView, onDownload, onDetails, onRename, onDelete)
+            if (!showingShares) {
+                FileActions(entry, onView, onDownload, onDetails, onCopy, onMove, onRename, onDelete)
+            }
         }
     }
 
@@ -551,6 +573,8 @@ private fun FileActions(
     onView: () -> Unit,
     onDownload: () -> Unit,
     onDetails: () -> Unit,
+    onCopy: () -> Unit,
+    onMove: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -570,6 +594,16 @@ private fun FileActions(
                 text = { Text("详细信息") }, onClick = { open = false; onDetails() },
                 leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
                 modifier = Modifier.testTag("menu-details"),
+            )
+            DropdownMenuItem(
+                text = { Text("复制") }, onClick = { open = false; onCopy() },
+                leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                modifier = Modifier.testTag("menu-copy"),
+            )
+            DropdownMenuItem(
+                text = { Text("移动") }, onClick = { open = false; onMove() },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null) },
+                modifier = Modifier.testTag("menu-move"),
             )
             DropdownMenuItem(
                 text = { Text(if (entry.isDirectory) "下载文件夹" else "下载") },
@@ -596,10 +630,13 @@ private fun SelectionBar(
     onSelectAll: () -> Unit,
     onViewSize: () -> Unit,
     onDownload: () -> Unit,
+    onCopy: () -> Unit,
+    onMove: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    var showMore by remember { mutableStateOf(false) }
     TopAppBar(
-        title = { Text("$count selected", modifier = Modifier.testTag("selection-count")) },
+        title = { Text("已选 $count", modifier = Modifier.testTag("selection-count")) },
         navigationIcon = {
             IconButton(onClick = onClose, modifier = Modifier.testTag("close-selection")) {
                 Icon(Icons.Filled.Close, contentDescription = "清除选择")
@@ -615,8 +652,214 @@ private fun SelectionBar(
             IconButton(onClick = onDownload, modifier = Modifier.testTag("download-selected")) {
                 Icon(Icons.Filled.Download, contentDescription = "下载所选文件")
             }
-            IconButton(onClick = onDelete, modifier = Modifier.testTag("delete-selected")) {
-                Icon(Icons.Filled.Delete, contentDescription = "删除所选项目")
+            Box {
+                IconButton(onClick = { showMore = true }, modifier = Modifier.testTag("selection-more")) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "更多批量操作")
+                }
+                DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
+                    DropdownMenuItem(
+                        text = { Text("复制所选") },
+                        leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                        onClick = { showMore = false; onCopy() },
+                        modifier = Modifier.testTag("copy-selected"),
+                    )
+                    DropdownMenuItem(
+                        text = { Text("移动所选") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null) },
+                        onClick = { showMore = false; onMove() },
+                        modifier = Modifier.testTag("move-selected"),
+                    )
+                    DropdownMenuItem(
+                        text = { Text("删除所选") },
+                        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) },
+                        onClick = { showMore = false; onDelete() },
+                        modifier = Modifier.testTag("delete-selected"),
+                    )
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun DestinationPickerDialog(picker: DestinationPickerState, viewModel: BrowserViewModel) {
+    val kindLabel = if (picker.kind == RcloneCopyMoveKind.COPY) "复制" else "移动"
+    val problem = copyMoveDestinationProblem(picker.entries, picker.path)
+    AlertDialog(
+        onDismissRequest = viewModel::dismissDestinationPicker,
+        title = { Text("${kindLabel}到…") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("已选 ${picker.entries.size} 个项目")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = viewModel::navigateDestinationUp,
+                        enabled = picker.path != RemotePath.ROOT && !picker.loading,
+                        modifier = Modifier.testTag("destination-up"),
+                    ) {
+                        Icon(Icons.Filled.ArrowUpward, contentDescription = "上一级")
+                    }
+                    Text(
+                        picker.path,
+                        modifier = Modifier.weight(1f).testTag("destination-path"),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                if (picker.loading) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().testTag("destination-loading"))
+                } else if (picker.error != null) {
+                    Text(
+                        picker.error,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("destination-error"),
+                    )
+                } else if (picker.directories.isEmpty()) {
+                    Box(
+                        Modifier.fillMaxWidth().heightIn(min = 64.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "没有子文件夹",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("destination-empty"),
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).testTag("destination-list"),
+                    ) {
+                        items(picker.directories, key = { it.path }) { directory ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { viewModel.openDestination(directory.path) }
+                                    .padding(vertical = 10.dp)
+                                    .testTag("destination-${directory.name}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Filled.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    directory.name,
+                                    modifier = Modifier.weight(1f).padding(start = 12.dp),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                            }
+                        }
+                    }
+                }
+                problem?.let {
+                    Text(
+                        it,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.testTag("destination-problem"),
+                    )
+                }
+                Text(
+                    "不会覆盖已有文件。${kindLabel}操作在此弹窗中执行，不进入传输列表。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = viewModel::confirmDestination,
+                enabled = !picker.loading && picker.error == null && problem == null,
+                modifier = Modifier.testTag("destination-confirm"),
+            ) { Text("${kindLabel}到这里") }
+        },
+        dismissButton = {
+            TextButton(onClick = viewModel::dismissDestinationPicker) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun CopyMoveProgressDialog(progress: CopyMoveProgressState, onDismiss: () -> Unit) {
+    val kindLabel = if (progress.kind == RcloneCopyMoveKind.COPY) "复制" else "移动"
+    val title = when {
+        progress.finished && progress.succeeded -> "${kindLabel}完成"
+        progress.finished -> "${kindLabel}失败"
+        else -> "正在${kindLabel}…"
+    }
+    AlertDialog(
+        onDismissRequest = { if (progress.finished) onDismiss() },
+        title = { Text(title, modifier = Modifier.testTag("copy-move-title")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "目标：${progress.destination}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("copy-move-destination"),
+                )
+                val fraction = progress.progressFraction
+                if (fraction == null) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().testTag("copy-move-progress"),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth().testTag("copy-move-progress"),
+                    )
+                }
+                if (progress.totalBytes > 0L) {
+                    Text(
+                        "${formatSize(progress.completedBytes)} / ${formatSize(progress.totalBytes)}",
+                        modifier = Modifier.testTag("copy-move-bytes"),
+                    )
+                } else if (progress.completedBytes > 0L) {
+                    Text(
+                        formatSize(progress.completedBytes),
+                        modifier = Modifier.testTag("copy-move-bytes"),
+                    )
+                }
+                if (!progress.finished) {
+                    progress.currentEntry?.let {
+                        Text("当前项目：$it", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text(
+                        "已处理 ${progress.completedEntries} / ${progress.totalEntries} 个项目",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (progress.speedBytesPerSecond > 0L) {
+                        val eta = progress.etaSeconds?.takeIf { it > 0 }?.let { " · 剩余 ${formatDuration(it)}" }.orEmpty()
+                        Text(
+                            "${formatSize(progress.speedBytesPerSecond)}/s$eta",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        "此操作直接通过 rclone 执行，不会加入传输列表，也不支持暂停。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (progress.error != null) {
+                    Text(
+                        progress.error,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("copy-move-error"),
+                    )
+                } else {
+                    Text(
+                        "已完成 ${progress.totalEntries} 个项目的${kindLabel}。",
+                        modifier = Modifier.testTag("copy-move-done"),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (progress.finished) {
+                TextButton(onClick = onDismiss, modifier = Modifier.testTag("copy-move-close")) {
+                    Text("关闭")
+                }
             }
         },
     )
@@ -832,3 +1075,14 @@ fun formatSize(bytes: Long): String {
 private fun formatTimestamp(epochMillis: Long): String = DateFormat
     .getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
     .format(Date(epochMillis))
+
+private fun formatDuration(seconds: Long): String {
+    val hours = seconds / 3600
+    val minutes = (seconds % 3600) / 60
+    val remaining = seconds % 60
+    return when {
+        hours > 0 -> "${hours}小时${minutes}分"
+        minutes > 0 -> "${minutes}分${remaining}秒"
+        else -> "${remaining}秒"
+    }
+}

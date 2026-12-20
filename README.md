@@ -1,6 +1,6 @@
 # Vibetransfer
 
-Vibetransfer 是一个 Android 文件传输客户端，当前版本为 **0.9.5**。它把 SFTP、FTP、FTPS、WebDAV、SMB 和多种云存储放在同一个界面里管理，支持浏览远端文件、上传文件和文件夹、下载、暂停、续传以及可持久化的传输队列。
+Vibetransfer 是一个 Android 文件传输客户端，当前版本为 **1.0.2**。它把 SFTP、FTP、FTPS、WebDAV、SMB 和多种云存储放在同一个界面里管理，支持浏览远端文件、复制或移动文件和文件夹、上传文件和文件夹、下载、暂停、续传以及可持久化的传输队列。
 
 项目不依赖自建服务端。文件传输由设备内置的 rclone 引擎完成；SFTP 可续传上传由 SSHJ 直接连接服务器；应用只负责界面、站点管理、队列和 Android 存储适配。站点凭据在本地加密保存，不需要额外部署后端。
 
@@ -10,8 +10,8 @@ Vibetransfer 是一个 Android 文件传输客户端，当前版本为 **0.9.5**
 
 | 安装包 | 云存储范围 | 说明 |
 | --- | --- | --- |
-| `Vibetransfer-0.9.5-standard.apk` | Google Drive、OneDrive、Dropbox、MEGA、Amazon S3 及 S3 兼容存储 | 体积较小，适合只使用常见网盘的用户 |
-| `Vibetransfer-0.9.5-full.apk` | rclone `backend/all` 中提供的其余云存储后端 | 云盘种类最全，APK 体积也更大 |
+| `Vibetransfer-1.0.2-standard.apk` | Google Drive、OneDrive、Dropbox、MEGA、Amazon S3 及 S3 兼容存储 | 体积较小，适合只使用常见网盘的用户 |
+| `Vibetransfer-1.0.2-full.apk` | rclone `backend/all` 中提供的其余云存储后端 | 云盘种类最全，APK 体积也更大 |
 
 两个包都包含 SFTP、FTP、FTPS、WebDAV、SMB，以及相同的站点、浏览、队列和续传功能。它们使用同一个应用 ID `app.vibetransfer.android`，因此 standard 与 full 会互相覆盖安装；与 FreeFTP 可以并排安装。
 
@@ -25,7 +25,7 @@ Vibetransfer 是一个 Android 文件传输客户端，当前版本为 **0.9.5**
 
 - 多协议站点：SFTP、FTP、FTPS explicit/implicit、WebDAV、SMB。
 - 云存储向导：standard 或 full 引擎决定可用后端，添加站点时按 rclone 提供的字段逐步配置。
-- 远端文件管理：目录浏览、新建文件夹、重命名、删除、多选、下载。
+- 远端文件管理：目录浏览、新建文件夹、重命名、删除、多选、下载，以及基于 rclone 的复制/移动。
 - 上传：单文件、文件夹、流式读取原文件、不复制整份文件到应用临时目录。
 - 下载续传：应用重启后仍可从本地断点继续，校验断点附近数据而没有回读整个远端文件。
 - SFTP 上传续传：使用 SSHJ，可暂停并保存断点，继续时只校验断点前最后 64 KiB。
@@ -122,6 +122,8 @@ SFTP 的“高级选项”还包含分块大小、在途请求数、并发读取
 - 显示当前文件夹内的文件和子文件夹数量；点号文件隐藏时，同时标出隐藏项数量。
 - 从文件或文件夹菜单查看详细信息；文件夹详情会递归显示文件数、子文件夹数和总大小。
 - 新建文件夹、重命名、删除文件或整个目录。
+- 通过 rclone 复制或移动文件、文件夹，支持多选；目标文件夹在弹窗中选择，不会覆盖已有同名项目。
+- 复制/移动直接在带进度条的弹窗中执行，不进入传输列表，也不支持暂停。
 - 长按进入多选，支持全选、批量下载和批量删除，并可随时统计所选内容的文件数、子文件夹数和总大小。
 - 下载单个文件或整个目录；下载大目录前会先扫描并提示文件数和总大小。
 - 打开文本文件预览，支持编码识别、行数/大小提示、截断提示和自动换行切换。二进制文件会提示不可预览，并可直接下载。
@@ -290,7 +292,7 @@ GOPROXY=https://goproxy.cn,https://proxy.golang.org,direct \
 - Release 签名读取项目根目录的 `keystore.properties`；可参考 `keystore.properties.example`。签名材料不应提交到仓库。
 - 发布包需要与旧版本使用同一把签名密钥，否则 Android 不允许覆盖升级。
 
-GitHub Actions 的 `release` 工作流会在推送 `v*` 标签时构建 standard/full 两种引擎、`arm64-v8a`/`x86_64` 两种 ABI，共四个 APK，并校验签名、原生库 ABI 和 SHA-256 后创建 GitHub Release。标签必须与 `app/build.gradle.kts` 中的 `versionName` 一致，例如 `v0.9.5`。
+GitHub Actions 的 `release` 工作流会在推送 `v*` 标签时构建 standard/full 两种引擎、`arm64-v8a`/`x86_64` 两种 ABI，共四个 APK，并校验签名、原生库 ABI 和 SHA-256 后创建 GitHub Release。标签必须与 `app/build.gradle.kts` 中的 `versionName` 一致，例如 `v1.0.2`。
 
 ### 测试
 
