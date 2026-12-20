@@ -759,11 +759,6 @@ private fun DestinationPickerDialog(picker: DestinationPickerState, viewModel: B
                         modifier = Modifier.testTag("destination-problem"),
                     )
                 }
-                Text(
-                    "不会覆盖已有文件。${kindLabel}操作在此弹窗中执行，不进入传输列表。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         },
         confirmButton = {
